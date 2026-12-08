@@ -189,13 +189,13 @@ export const ExpenseLogTable: React.FC<ExpenseLogTableProps> = ({
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
-            <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-medium font-mono uppercase text-[11px] tracking-wider whitespace-nowrap">
-              <th className="py-2.5 px-3 w-32">Date &amp; Status</th>
-              <th className="py-2.5 px-3 min-w-[200px]">Purpose of travel (Editable)</th>
-              <th className="py-2.5 px-3 text-right w-36">Total kms (Editable)</th>
-              <th className="py-2.5 px-3 w-28">Fuel bill date</th>
-              <th className="py-2.5 px-3 min-w-[190px]">Fuel Bill number (Editable)</th>
-              <th className="py-2.5 px-3 text-right w-36">Amount claimed (INR)</th>
+            <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-medium font-mono uppercase text-[10.5px] tracking-wider whitespace-nowrap">
+              <th className="py-2.5 px-3 w-28">Date &amp; Status</th>
+              <th className="py-2.5 px-3 min-w-[170px]">Purpose of Travel</th>
+              <th className="py-2.5 px-3 text-right w-24">Total KMs</th>
+              <th className="py-2.5 px-3 w-24">Bill Date</th>
+              <th className="py-2.5 px-3 min-w-[155px]">Fuel Bill #</th>
+              <th className="py-2.5 px-3 text-right w-32">Amount (INR)</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 font-sans">

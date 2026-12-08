@@ -159,6 +159,66 @@ export function getFuelPriceForCityDateType(
   }
 }
 
+/**
+ * Automatically calculates vehicle efficiency (km/L) from the user's configured
+ * Expected Mileage Band in sidebar parameters (midpoint of min & max).
+ */
+export function computeAutoVehicleEfficiency(params: AuditParameters): number {
+  const min = Number(params.expectedMileageMin);
+  const max = Number(params.expectedMileageMax);
+  if (!isNaN(min) && !isNaN(max) && min > 0 && max > 0) {
+    return Number(((min + max) / 2).toFixed(2));
+  }
+  if (!isNaN(min) && min > 0) return Number(min.toFixed(2));
+  if (!isNaN(max) && max > 0) return Number(max.toFixed(2));
+  return 11.5;
+}
+
+/**
+ * Single source of truth for finding the first travel day index where a fuel refill
+ * is required given previous-month carryover fuel. Used by BOTH PreviousMonthLogModal
+ * and rebalanceAuditWithActualBills so previewed dates and scheduled bills always match 100%.
+ */
+export function computeCarryoverStartIndex(
+  days: TravelDayRow[],
+  carryoverEnabled: boolean,
+  carryoverKm: number,
+  carryoverLitres: number,
+  billCountMode: 4 | 5
+): number {
+  if (!days || days.length === 0) return 0;
+
+  const firstActiveIdx = days.findIndex((d) => !d.disabled);
+  const safeFirstIdx = firstActiveIdx !== -1 ? firstActiveIdx : 0;
+
+  const effectiveKm = carryoverEnabled ? Math.max(0, carryoverKm || 0) : 0;
+  const effectiveLitres = carryoverEnabled ? Math.max(0, carryoverLitres || 0) : 0;
+  if (!carryoverEnabled || effectiveKm <= 0 || effectiveLitres <= 0) {
+    return safeFirstIdx;
+  }
+
+  let cumKm = 0;
+  let idx = safeFirstIdx;
+  while (idx < days.length - 1) {
+    if (!days[idx].disabled) {
+      const dayKm = days[idx].kms || 80;
+      if (cumKm + dayKm > effectiveKm) {
+        break;
+      }
+      cumKm += dayKm;
+    }
+    idx++;
+  }
+
+  // Advance past any disabled day at target index
+  while (idx < days.length - 1 && days[idx].disabled) {
+    idx++;
+  }
+
+  const maxStartIdx = Math.max(safeFirstIdx + 1, Math.min(6, days.length - billCountMode * 2));
+  return Math.min(maxStartIdx, Math.max(safeFirstIdx + 1, idx));
+}
+
 export interface AuditSummary {
   totalDays: number;
   totalKms: number;
@@ -211,13 +271,37 @@ export function computeAuditMetrics(
   const vehicleTogglePercent =
     receipts.length > 0 ? Math.round((vehiclesPresentCount / receipts.length) * 100) : 0;
 
-  // Carryover reconciliation
-  const carryoverKm = params.carryoverEnabled ? params.carryoverKm : 0;
-  const carryoverLitres = params.carryoverEnabled ? params.carryoverLitres : 0;
-  const totalAvailableFuel = totalFuelLitres + carryoverLitres;
-  const netEstimatedConsumed = mileageKmL > 0 ? totalKms / mileageKmL : 0;
-  const closingCarryoverLitres = Math.max(0, Number((totalAvailableFuel - netEstimatedConsumed).toFixed(2)));
-  const closingCarryoverKm = Math.round(closingCarryoverLitres * (mileageKmL || 11.5));
+  // Carryover reconciliation: compute actual closing carryover from the last fuel bill of the month
+  // minus fuel consumed across active travel days after that last bill's date.
+  const carryoverKm = params.carryoverEnabled ? Math.max(0, params.carryoverKm || 0) : 0;
+  const carryoverLitres = params.carryoverEnabled ? Math.max(0, params.carryoverLitres || 0) : 0;
+  const effectiveEff = mileageKmL > 0 ? mileageKmL : computeAutoVehicleEfficiency(params);
+
+  let closingCarryoverLitres = 0;
+  if (receipts.length > 0) {
+    const chronoReceipts = [...receipts].sort((a, b) => {
+      const da = parseInt(a.date.split('/')[0] || a.dateDisplay?.split('-')[0] || '1', 10);
+      const db = parseInt(b.date.split('/')[0] || b.dateDisplay?.split('-')[0] || '1', 10);
+      return da - db;
+    });
+    const lastBill = chronoReceipts[chronoReceipts.length - 1];
+    const lastBillDayNum = parseInt(
+      lastBill.date.split('/')[0] || lastBill.dateDisplay?.split('-')[0] || '1',
+      10
+    );
+    const kmsAfterLastBill = activeDays
+      .filter((d) => {
+        const dNum = parseInt(d.date.split('-')[0], 10) || 1;
+        return dNum > lastBillDayNum;
+      })
+      .reduce((acc, d) => acc + (d.kms || 0), 0);
+    const consumedAfterLastBill = effectiveEff > 0 ? kmsAfterLastBill / effectiveEff : 0;
+    closingCarryoverLitres = Math.max(
+      0,
+      Number((lastBill.volumeLitres - consumedAfterLastBill).toFixed(2))
+    );
+  }
+  const closingCarryoverKm = Math.round(closingCarryoverLitres * effectiveEff);
 
   // Verify line item calculation accuracy: Rate x Volume == Amount
   const lineItemsValid = receipts.every((r) => {
@@ -639,32 +723,19 @@ export function rebalanceAuditWithActualBills(
   const selectedDays: TravelDayRow[] = [];
 
   if (dynamicCount > 0) {
-    // Determine ideal target slots across month dynamically based on actual carryoverKm
+    // Determine ideal target slots across month dynamically using shared carryover start index
     const totalDaysCount = activeDays.length;
     const effectiveCarryoverKm = params.carryoverEnabled ? Math.max(0, params.carryoverKm || 0) : 0;
     const effectiveCarryoverLitres = params.carryoverEnabled ? Math.max(0, params.carryoverLitres || 0) : 0;
     const hasPositiveCarryover = params.carryoverEnabled && effectiveCarryoverKm > 0 && effectiveCarryoverLitres > 0;
 
-    // Walk active travel days to find exact first refill day when carryover fuel depletes
-    let carryoverStartIdx = 0;
-    if (hasPositiveCarryover && totalDaysCount > 0) {
-      let cumKm = 0;
-      let idx = 0;
-      while (idx < totalDaysCount - 1) {
-        const dayKm = activeDays[idx].disabled ? 0 : (activeDays[idx].kms || 80);
-        if (cumKm + dayKm > effectiveCarryoverKm) {
-          break;
-        }
-        cumKm += dayKm;
-        idx++;
-      }
-      const maxStartIdx = Math.max(1, Math.min(6, totalDaysCount - targetTotalCount * 2));
-      carryoverStartIdx = Math.min(maxStartIdx, Math.max(1, idx));
-    } else {
-      // No carryover fuel remaining -> first non-disabled travel day
-      const firstActiveIdx = activeDays.findIndex((d) => !d.disabled);
-      carryoverStartIdx = firstActiveIdx !== -1 ? firstActiveIdx : 0;
-    }
+    const carryoverStartIdx = computeCarryoverStartIndex(
+      activeDays,
+      params.carryoverEnabled,
+      effectiveCarryoverKm,
+      effectiveCarryoverLitres,
+      params.billCountMode
+    );
 
     const lastIdealIdx = Math.min(totalDaysCount - 1, Math.floor(totalDaysCount * 0.94));
     const span = Math.max(1, lastIdealIdx - carryoverStartIdx);
@@ -750,10 +821,9 @@ export function rebalanceAuditWithActualBills(
     }
   }
 
-  // 6. Generate dynamic fuel receipts with balanced budget & 85% tank ceiling
+  // 6. Generate dynamic fuel receipts with natural varied refill amounts, honoring user rates & 85% tank ceiling
   const dynamicReceipts: FuelReceipt[] = [];
   if (selectedDays.length > 0) {
-    const avgBudgetPerBill = remainingBudget / selectedDays.length;
     const maxTankVolume = Number((params.tankCapacityL * 0.85).toFixed(2)); // 34.00 L for 40L tank
 
     const pumpBrands: Array<{ brand: 'BPCL' | 'IOCL' | 'HPCL'; name: string; address: string }> = [
@@ -774,7 +844,7 @@ export function rebalanceAuditWithActualBills(
       },
     ];
 
-    const textures = ['crumpled-photo', 'vertical-crease', 'quadrant-fold', 'speckled-fiber', 'six-fold-grid'];
+    const textures = ['aged-parchment', 'crumpled-photo', 'vertical-crease', 'quadrant-fold', 'speckled-fiber', 'six-fold-grid'];
 
     // Sort selected days chronologically
     selectedDays.sort((a, b) => {
@@ -783,31 +853,54 @@ export function rebalanceAuditWithActualBills(
       return dayA - dayB;
     });
 
-    // For the same pump brand, petrol prices must not vary by rupees, only by tiny paisa changes (±0.01 to ±0.04)
-    const brandPaisaOffsets: Record<'BPCL' | 'IOCL' | 'HPCL', number[]> = {
-      BPCL: [0.00, 0.03, -0.02, 0.04],
-      IOCL: [-0.04, -0.02, 0.01, -0.03],
-      HPCL: [-0.03, 0.00, 0.02, -0.01],
+    // Natural varied bill weight distribution so bills look organic (not identical ₹3,000 repeats)
+    const billWeightPatterns: Record<number, number[]> = {
+      1: [1.0],
+      2: [0.96, 1.04],
+      3: [0.94, 1.07, 0.99],
+      4: [0.95, 1.04, 0.97, 1.04],
+      5: [0.92, 1.07, 0.96, 1.09, 0.96],
     };
+    const weights =
+      billWeightPatterns[selectedDays.length] ||
+      selectedDays.map((_, idx) => (idx % 2 === 0 ? 0.96 : 1.04));
+    const weightTotal = weights.reduce((acc, w) => acc + w, 0);
+
+    // Derive user's configured base rate when no fixed-bill anchorRate exists
+    const grade: FuelCategory = params.fuelGradeMode || 'premium';
+    const userConfiguredBaseRate =
+      grade === 'regular'
+        ? params.rateRegular
+        : grade === 'ultra_premium'
+        ? params.rateUltraPremium || 160
+        : params.ratePremium;
+    const effectiveAnchorRate =
+      anchorRate || (userConfiguredBaseRate && userConfiguredBaseRate > 50 ? userConfiguredBaseRate : undefined);
 
     const realisticTimes = ['08:42', '19:18', '16:28', '09:14', '18:04', '13:35', '18:45', '08:52'];
+    let budgetAllocatedSoFar = 0;
 
     selectedDays.forEach((tDay, i) => {
       const pump = pumpBrands[i % pumpBrands.length];
-      const grade: FuelCategory = params.fuelGradeMode || 'premium';
       const city = params.selectedCity || 'Noida';
 
       // Day parts
       const dayNum = tDay.date.split('-')[0].padStart(2, '0');
       const dateStr = `${dayNum}/${monthNumStr}/${yearStr}`;
 
-      // Dynamic price for that city, date, and fuel type paired with brand, synced with anchorRate if actual bills uploaded
-      const rate = getFuelPriceForCityDateType(city, dateStr, grade, pump.brand, anchorRate);
+      // Dynamic price calibrated around user's configured rate (or anchor bill rate) with realistic paisa variance
+      const rate = getFuelPriceForCityDateType(city, dateStr, grade, pump.brand, effectiveAnchorRate);
 
-      // Calculate volume for this bill
-      const rawVol = avgBudgetPerBill / rate;
-      const vol = Number(Math.min(rawVol, maxTankVolume).toFixed(2));
+      // Compute naturally varied bill budget, reconciling final bill to land cleanly on targetBudget
+      const isLastDynamic = i === selectedDays.length - 1;
+      const targetBillBudget = isLastDynamic
+        ? Math.max(0, remainingBudget - budgetAllocatedSoFar)
+        : (remainingBudget * weights[i]) / weightTotal;
+
+      const rawVol = rate > 0 ? targetBillBudget / rate : 0;
+      const vol = Number(Math.min(Math.max(1, rawVol), maxTankVolume).toFixed(2));
       const amount = Number((vol * rate).toFixed(2));
+      budgetAllocatedSoFar += amount;
 
       // Authentic brand invoice number series matching invoice references
       const invNum = generateBrandInvoiceNumber(pump.brand, i, parseInt(dayNum, 10));
@@ -843,6 +936,9 @@ export function rebalanceAuditWithActualBills(
         presetVolume = 'FULL TANK';
       }
 
+      // Natural POS clerk behavior: ~60% show vehicle reg, ~40% show "Not Entered"
+      const showVehicleReg = i % 5 !== 1 && i % 5 !== 3;
+
       const rec: FuelReceipt = {
         id: `rebalanced-${i}-${Date.now()}`,
         brand: pump.brand,
@@ -861,7 +957,7 @@ export function rebalanceAuditWithActualBills(
         ratePerLitre: rate,
         volumeLitres: vol,
         amount: amount,
-        vehicleNumber: params.vehicleNumber || 'UP16ES9148',
+        vehicleNumber: showVehicleReg ? (params.vehicleNumber || 'UP16ES9148') : 'Not Entered',
         paymentMode: i % 2 === 0 ? 'UPI / GPAY' : 'POS / HDFC BANK',
         pumpAtot: '',
         pumpVtot: '',
@@ -956,14 +1052,25 @@ export function rebalanceAuditWithActualBills(
     }
   });
 
-  // 9. Whole-Month Randomized Daily Kilometer Distribution (Eliminates stuck 125 / 138 caps!)
-  // Distributes total monthly target kilometers across all active travel days with organic daily random weights
-  // so every day has a unique, realistic distance (54 km – 119 km) while hitting exact 11.2–11.8 km/L efficiency.
-  const randomizedDays = randomizeMonthlyTravelKms(updatedTravelDays, allReceipts, params);
+  // 9. Preserve user's daily KMs if they already fall cleanly within the vehicle's mileage band;
+  // only harmonize/randomize KMs when total KMs are missing or fall outside [expectedMileageMin, expectedMileageMax].
+  const currentActiveKms = updatedTravelDays
+    .filter((d) => !d.disabled)
+    .reduce((acc, d) => acc + (d.kms || 0), 0);
+  const newTotalLitres = allReceipts.reduce((acc, r) => acc + (r.volumeLitres || 0), 0);
+  const currentEfficiency = newTotalLitres > 0 ? currentActiveKms / newTotalLitres : 0;
+  const minBand = params.expectedMileageMin || 11;
+  const maxBand = params.expectedMileageMax || 12;
+  const kmsAlreadyAligned =
+    currentActiveKms > 0 && currentEfficiency >= minBand && currentEfficiency <= maxBand;
+
+  const finalTravelDays = kmsAlreadyAligned
+    ? updatedTravelDays
+    : randomizeMonthlyTravelKms(updatedTravelDays, allReceipts, params);
 
   return {
     updatedReceipts: allReceipts,
-    updatedTravelDays: randomizedDays,
+    updatedTravelDays: finalTravelDays,
   };
 }
 

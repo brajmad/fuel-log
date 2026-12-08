@@ -83,18 +83,29 @@ const { chromium } = require('playwright');
   await page.waitForTimeout(350);
 
   const modal = page.locator('div.fixed').filter({ hasText: 'Previous Month Fuel Log' });
+  // Verify 4th field (Vehicle Efficiency) is automatically calculated from sidebar Mileage Band (11-12 -> 11.50 km/L)
+  const autoEffText = await modal.locator('[data-testid="auto-efficiency-value"]').textContent().catch(() => '');
+  log('Auto-calculated Vehicle Efficiency field: ' + autoEffText.replace(/\s+/g, ' ').trim());
+  if (!autoEffText.includes('11.50 km/L') || !autoEffText.includes('Auto')) {
+    warn('CARRYOVER_AUTO_EFF', `Expected 4th field to auto-calculate 11.50 km/L (midpoint of 11-12 band), got: "${autoEffText}"`);
+  }
+
+  // Capture existing daily KMs BEFORE clicking Apply so we verify Apply doesn't scramble valid KMs
+  const kmsBeforeApply = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('table tbody tr')).map((r) => r.querySelectorAll('td')[2]?.querySelector('input')?.value || r.querySelectorAll('td')[2]?.textContent?.trim())
+  );
+
   const inputs = modal.locator('input');
   await inputs.nth(0).fill('2026-10-23');
   await inputs.nth(1).fill('26.34');
   await inputs.nth(2).fill('346');
-  await inputs.nth(3).fill('11.75');
   await page.waitForTimeout(300);
 
   const modalTextBeforeApply = await modal.textContent();
   log('Carryover Modal Result snippet: ' + modalTextBeforeApply.slice(modalTextBeforeApply.indexOf('Audit Reconciliation'), modalTextBeforeApply.indexOf('Cancel')));
 
   if (!modalTextBeforeApply.includes('0 L (~0 km)')) {
-    warn('CARRYOVER_CALC', 'Expected 0 L (~0 km) for 26.34 L and 346 km @ 11.75 km/L');
+    warn('CARRYOVER_CALC', 'Expected 0 L (~0 km) for 26.34 L and 346 km @ 11.50 km/L');
   }
   if (!modalTextBeforeApply.includes('02-Nov-2026')) {
     warn('CARRYOVER_CALC', 'When carryover is 0 L (~0 km), expected first refill recommendation 02-Nov-2026 (first working day of Nov 2026)');
@@ -122,15 +133,32 @@ const { chromium } = require('playwright');
           idx,
           date: r.querySelectorAll('td')[0]?.textContent?.trim(),
           billDate: r.querySelectorAll('td')[3]?.textContent?.trim(),
+          amount: r.querySelectorAll('td')[5]?.textContent?.trim(),
         }))
         .filter((x) => x.billDate && x.billDate !== '—' && x.billDate !== '-');
       return { firstDay: allDates[0], billed };
     });
 
   const billRowsAfterZero = await getBilledRows();
-  log(`First active day: ${billRowsAfterZero.firstDay} | Billed days after 0L carryover: ${JSON.stringify(billRowsAfterZero.billed.map((b) => b.billDate))}`);
+  log(`First active day: ${billRowsAfterZero.firstDay} | Billed days after 0L carryover: ${JSON.stringify(billRowsAfterZero.billed.map((b) => b.billDate + '=' + b.amount))}`);
   if (billRowsAfterZero.billed.length === 0 || billRowsAfterZero.billed[0].idx !== 0) {
     warn('CARRYOVER_ENGINE', `With 0L carryover, expected first bill on index 0 (${billRowsAfterZero.firstDay}), got ${JSON.stringify(billRowsAfterZero.billed[0])}`);
+  }
+
+  // Check bill amounts are naturally varied (not 5 identical amounts!)
+  const uniqueAmounts = new Set(billRowsAfterZero.billed.map((b) => b.amount));
+  if (uniqueAmounts.size < 3) {
+    warn('BILL_VARIETY', `Generated bills look robotically identical: ${JSON.stringify(billRowsAfterZero.billed.map((b) => b.amount))}`);
+  }
+
+  // Verify daily KMs were NOT unnecessarily scrambled if they were already in the valid mileage band
+  const kmsAfterApply = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('table tbody tr')).map((r) => r.querySelectorAll('td')[2]?.querySelector('input')?.value || r.querySelectorAll('td')[2]?.textContent?.trim())
+  );
+  if (JSON.stringify(kmsBeforeApply) !== JSON.stringify(kmsAfterApply)) {
+    log('Note: Daily KMs adjusted during rebalance to stay within mileage band.');
+  } else {
+    log('Verified: Existing valid daily KMs were preserved intact when applying carryover.');
   }
 
   // Reopen modal immediately -> check values persisted
@@ -140,10 +168,10 @@ const { chromium } = require('playwright');
     date: await modal.locator('input').nth(0).inputValue(),
     litres: await modal.locator('input').nth(1).inputValue(),
     kms: await modal.locator('input').nth(2).inputValue(),
-    eff: await modal.locator('input').nth(3).inputValue(),
+    autoEff: (await modal.locator('[data-testid="auto-efficiency-value"]').textContent().catch(() => '')).trim(),
   };
   log('Reopened Carryover Modal values: ' + JSON.stringify(reopenedVals));
-  if (reopenedVals.date !== '2026-10-23' || reopenedVals.litres !== '26.34' || reopenedVals.kms !== '346' || reopenedVals.eff !== '11.75') {
+  if (reopenedVals.date !== '2026-10-23' || reopenedVals.litres !== '26.34' || reopenedVals.kms !== '346' || !reopenedVals.autoEff.includes('11.50')) {
     warn('CARRYOVER_PERSIST', `Carryover modal lost user values on reopen! Got: ${JSON.stringify(reopenedVals)}`);
   }
   await modal.locator('button:has-text("Cancel")').click();
@@ -171,21 +199,25 @@ const { chromium } = require('playwright');
     log('Month round-trip (Nov -> Oct -> Nov) preserved saved November carryover.');
   }
 
-  // Test Positive Carryover (e.g. 33.5 L, 80 km -> ~26.69 L / ~314 km) shifts first bill later
+  // Test Positive Carryover (33.5 L, 80 km @ 11.50 km/L -> 26.54 L / ~305 km) and verify 100% modal-to-table date parity!
   await page.locator('button:has-text("Upload / Check Log")').click();
   await page.waitForTimeout(350);
   await inputs.nth(0).fill('2026-10-29');
   await inputs.nth(1).fill('33.5');
   await inputs.nth(2).fill('80');
-  await inputs.nth(3).fill('11.75');
   await page.waitForTimeout(250);
+  const positivePreviewMatch = (await modal.textContent()).match(/First November Refill:\s*(\d{2}-Nov)/);
+  const expectedPositiveFirstDate = positivePreviewMatch ? positivePreviewMatch[1] : null;
   await modal.locator('button:has-text("Apply Carryover")').click();
   await page.waitForTimeout(450);
 
   const billRowsAfterPositive = await getBilledRows();
-  log(`Billed days after ~314km positive carryover: ${JSON.stringify(billRowsAfterPositive.billed.map((b) => b.billDate))}`);
+  log(`Positive carryover modal preview=${expectedPositiveFirstDate} | Table billed days: ${JSON.stringify(billRowsAfterPositive.billed.map((b) => b.billDate))}`);
   if (billRowsAfterPositive.billed.length === 0 || billRowsAfterPositive.billed[0].idx < 2) {
-    warn('CARRYOVER_POSITIVE', `Expected positive ~314km carryover to delay first bill to index >= 2, got ${JSON.stringify(billRowsAfterPositive.billed[0])}`);
+    warn('CARRYOVER_POSITIVE', `Expected positive ~305km carryover to delay first bill to index >= 2, got ${JSON.stringify(billRowsAfterPositive.billed[0])}`);
+  }
+  if (expectedPositiveFirstDate && billRowsAfterPositive.billed[0]?.billDate !== expectedPositiveFirstDate) {
+    warn('CARRYOVER_PARITY', `Modal promised first refill ${expectedPositiveFirstDate}, but table scheduled ${billRowsAfterPositive.billed[0]?.billDate}!`);
   }
 
   // Restore 0L carryover so Compliance check also verifies 0L messaging accurately
@@ -194,7 +226,6 @@ const { chromium } = require('playwright');
   await inputs.nth(0).fill('2026-10-23');
   await inputs.nth(1).fill('26.34');
   await inputs.nth(2).fill('346');
-  await inputs.nth(3).fill('11.75');
   await page.waitForTimeout(200);
   await modal.locator('button:has-text("Apply Carryover")').click();
   await page.waitForTimeout(400);

@@ -972,10 +972,44 @@ export default function App() {
 
   // Handlers for Param Inputs
   const handleParamChange = (field: keyof AuditParameters, value: any) => {
-    setParams((prev) => ({
-      ...prev,
+    const updatedParams: AuditParameters = {
+      ...params,
       [field]: value,
-    }));
+    };
+    setParams(updatedParams);
+
+    // Sync vehicle number live across non-fixed receipts that display a vehicle registration
+    if (field === 'vehicleNumber' && typeof value === 'string' && value.trim().length >= 4) {
+      setReceipts((prev) =>
+        prev.map((r) =>
+          !r.isFixed && r.vehicleNumber && r.vehicleNumber.toUpperCase() !== 'NOT ENTERED'
+            ? { ...r, vehicleNumber: value.trim().toUpperCase() }
+            : r
+        )
+      );
+      return;
+    }
+
+    // Rebalance dynamic receipts & daily KMs live when core arithmetic parameters change to valid numbers
+    const shouldRebalance =
+      (field === 'targetBudget' && typeof value === 'number' && value >= 1000) ||
+      (field === 'tankCapacityL' && typeof value === 'number' && value >= 15) ||
+      (field === 'rateRegular' && typeof value === 'number' && value >= 50) ||
+      (field === 'ratePremium' && typeof value === 'number' && value >= 50) ||
+      (field === 'expectedMileageMin' && typeof value === 'number' && value >= 4 && value < (updatedParams.expectedMileageMax || 25)) ||
+      (field === 'expectedMileageMax' && typeof value === 'number' && value > (updatedParams.expectedMileageMin || 4) && value <= 40);
+
+    if (shouldRebalance) {
+      const result = rebalanceAuditWithActualBills(updatedParams, travelDays, receipts);
+      const syncedReceipts = result.updatedReceipts.map((r) => ({
+        ...r,
+        customWatermarkUri: bankWatermarkUri || r.customWatermarkUri,
+        showBankWatermark: bankWatermarkUri ? true : r.showBankWatermark,
+        customLogoUri: r.customLogoUri || getMandatoryBrandLogo(r.brand),
+      }));
+      setReceipts(syncedReceipts);
+      setTravelDays(result.updatedTravelDays);
+    }
   };
 
   // Randomize Textures and Orientations across all receipts
@@ -2298,6 +2332,7 @@ export default function App() {
           onClose={() => setShowPrevMonthModal(false)}
           params={params}
           travelDays={travelDays}
+          receipts={receipts}
           onApplyCarryover={handleApplyCarryoverLog}
         />
       )}

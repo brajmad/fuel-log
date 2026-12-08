@@ -59,7 +59,8 @@ export interface PreviousMonthLog {
   closingBillStation: string; // e.g. "BPCL Sec-Ecotech 1"
   closingFuelVolumeL: number; // e.g. 33.5 L
   postRefillKms?: number; // e.g. 80 km driven after last refill
-  mileageKmL?: number; // e.g. 11.75 km/L efficiency used for carryover
+  mileageKmL?: number; // e.g. 11.50 km/L efficiency used for carryover
+  efficiencyIsCustom?: boolean; // false/undefined = auto-calculated from vehicle Mileage Band
   carryoverRemainingLitres: number; // e.g. 26.5 L
   carryoverEstimatedKm: number; // e.g. 315 km
 }
