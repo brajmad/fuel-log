@@ -13,6 +13,7 @@ const require = createRequire(import.meta.url);
 dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.basename(__dirname) === 'dist' ? path.resolve(__dirname, '..') : __dirname;
 
 // Lazy-loaded heavy native/OCR modules so the dev server binds port 3000 instantaneously
 let cachedPDFParse: any = null;
@@ -49,7 +50,7 @@ function getPdfDeps() {
 
 // Patch wasm-feature-detect CJS bundle for Node 22 compatibility (removes Stage-3 import.source syntax error in worker)
 try {
-  const wasmDetectPath = path.join(__dirname, 'node_modules/wasm-feature-detect/dist/cjs/index.cjs');
+  const wasmDetectPath = path.join(ROOT_DIR, 'node_modules/wasm-feature-detect/dist/cjs/index.cjs');
   if (fs.existsSync(wasmDetectPath)) {
     const rawWasmDetect = fs.readFileSync(wasmDetectPath, 'utf8');
     if (rawWasmDetect.includes('import.source(')) {
@@ -653,8 +654,8 @@ Use "" or 0 for anything not printed or not legible. Never guess or invent value
 // =========================================================================
 // PROJECT ASSETS STORAGE API (TEXTURES & LOGOS SAVED DIRECTLY ON DISK)
 // =========================================================================
-const TEXTURES_DIR = path.join(__dirname, 'public/assets/textures');
-const LOGOS_DIR = path.join(__dirname, 'public/assets/logos');
+const TEXTURES_DIR = path.join(ROOT_DIR, 'public/assets/textures');
+const LOGOS_DIR = path.join(ROOT_DIR, 'public/assets/logos');
 if (!fs.existsSync(TEXTURES_DIR)) fs.mkdirSync(TEXTURES_DIR, { recursive: true });
 if (!fs.existsSync(LOGOS_DIR)) fs.mkdirSync(LOGOS_DIR, { recursive: true });
 
@@ -895,6 +896,11 @@ app.delete('/api/assets/logos/:id', (req, res) => {
   }
 });
 
+// Health check endpoint for hosting platforms (Render, Railway, etc.)
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
 // Full-stack Vite mounting
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
@@ -905,9 +911,11 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(path.join(__dirname, 'dist')));
+    const distDir = path.join(ROOT_DIR, 'dist');
+    app.use(express.static(path.join(ROOT_DIR, 'public')));
+    app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+      res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
