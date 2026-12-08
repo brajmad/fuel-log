@@ -426,17 +426,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
 
   const updateStagedBillField = (id: string, field: keyof StagedBill, val: any) => {
     setStagedBills((prev) =>
-      prev.map((b) => {
-        if (b.id !== id) return b;
-        const updated = { ...b, [field]: val };
-        // Only derive the amount when the slip gave none; never overwrite a printed amount.
-        if ((field === 'ratePerLitre' || field === 'volumeLitres') && !b.amount) {
-          const r = Number(updated.ratePerLitre) || 0;
-          const v = Number(updated.volumeLitres) || 0;
-          if (r > 0 && v > 0) updated.amount = Number((r * v).toFixed(2));
-        }
-        return updated;
-      })
+      prev.map((b) => (b.id === id ? { ...b, [field]: val } : b))
     );
   };
 
@@ -1189,83 +1179,123 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     </div>
 
                     {/* Arithmetic Tally Box: Rate x Volume = Total Amount */}
-                    <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10.5px] font-bold text-blue-900 uppercase tracking-wider">
-                          5. Financial &amp; Volume Tally (Rate × Litres = Total)
-                        </span>
-                        <span className="text-[10.5px] font-mono font-semibold text-emerald-700 bg-emerald-100/80 px-2 py-0.5 rounded border border-emerald-200">
-                          {activeBill.volumeLitres.toFixed(2)}L × ₹{activeBill.ratePerLitre.toFixed(2)} = ₹
-                          {activeBill.amount.toFixed(2)}
-                        </span>
-                      </div>
+                    {(() => {
+                      const rate = Number(activeBill.ratePerLitre) || 0;
+                      const vol = Number(activeBill.volumeLitres) || 0;
+                      const amt = Number(activeBill.amount) || 0;
+                      const calcAmt = Number((rate * vol).toFixed(2));
+                      const calcVol = rate > 0 && amt > 0 ? Number((amt / rate).toFixed(2)) : 0;
+                      const hasProduct = rate > 0 && vol > 0;
+                      const isMatch = hasProduct && amt > 0 && Math.abs(calcAmt - amt) <= 0.1;
+                      const isMismatch = hasProduct && amt > 0 && !isMatch;
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                            Fuel Rate (₹ / Litre)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={activeBill.ratePerLitre || ''}
-                            onChange={(e) =>
-                              updateStagedBillField(
-                                activeBill.id,
-                                'ratePerLitre',
-                                parseFloat(e.target.value) || 0
-                              )
-                            }
-                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-slate-900"
-                          />
-                        </div>
+                      return (
+                        <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-bold text-blue-900 uppercase tracking-wider">
+                              5. Financial &amp; Volume Tally (Rate × Litres = Total)
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              {hasProduct ? (
+                                <span
+                                  className={`text-[10.5px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                                    isMismatch
+                                      ? 'text-amber-800 bg-amber-100 border-amber-300'
+                                      : 'text-emerald-700 bg-emerald-100/80 border-emerald-200'
+                                  }`}
+                                >
+                                  {vol.toFixed(2)}L × ₹{rate.toFixed(2)} = ₹{calcAmt.toFixed(2)}
+                                  {isMatch ? ' ✓' : isMismatch ? ` (entered: ₹${amt.toFixed(2)})` : ''}
+                                </span>
+                              ) : (
+                                <span className="text-[10.5px] font-mono text-slate-500">
+                                  Enter rate, litres &amp; total from slip
+                                </span>
+                              )}
 
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                            Volume Dispensed (L)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={activeBill.volumeLitres || ''}
-                            onChange={(e) =>
-                              updateStagedBillField(
-                                activeBill.id,
-                                'volumeLitres',
-                                parseFloat(e.target.value) || 0
-                              )
-                            }
-                            className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-slate-900"
-                          />
-                        </div>
+                              {hasProduct && (amt === 0 || isMismatch) && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateStagedBillField(activeBill.id, 'amount', calcAmt)}
+                                  className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                  Use ₹{calcAmt.toFixed(2)}
+                                </button>
+                              )}
 
-                        <div>
-                          <label className="block text-[10px] font-semibold text-emerald-800 mb-0.5">
-                            Total Amount Claimed (₹)
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            placeholder="0.00"
-                            value={activeBill.amount || ''}
-                            onChange={(e) => {
-                              const amt = parseFloat(e.target.value) || 0;
-                              updateStagedBillField(activeBill.id, 'amount', amt);
-                              if (activeBill.ratePerLitre > 0) {
-                                updateStagedBillField(
-                                  activeBill.id,
-                                  'volumeLitres',
-                                  Number((amt / activeBill.ratePerLitre).toFixed(2))
-                                );
-                              }
-                            }}
-                            className="w-full bg-white border-2 border-emerald-400 rounded-lg px-2.5 py-1.5 font-mono font-bold text-emerald-800"
-                          />
+                              {!hasProduct && calcVol > 0 && vol === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => updateStagedBillField(activeBill.id, 'volumeLitres', calcVol)}
+                                  className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                  Fill {calcVol.toFixed(2)}L
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                Fuel Rate (₹ / Litre)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={activeBill.ratePerLitre || ''}
+                                onChange={(e) =>
+                                  updateStagedBillField(
+                                    activeBill.id,
+                                    'ratePerLitre',
+                                    parseFloat(e.target.value) || 0
+                                  )
+                                }
+                                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-slate-900"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                Volume Dispensed (L)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={activeBill.volumeLitres || ''}
+                                onChange={(e) =>
+                                  updateStagedBillField(
+                                    activeBill.id,
+                                    'volumeLitres',
+                                    parseFloat(e.target.value) || 0
+                                  )
+                                }
+                                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-slate-900"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-semibold text-emerald-800 mb-0.5">
+                                Total Amount Claimed (₹)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={activeBill.amount || ''}
+                                onChange={(e) => {
+                                  const nextAmt = parseFloat(e.target.value) || 0;
+                                  updateStagedBillField(activeBill.id, 'amount', nextAmt);
+                                }}
+                                className="w-full bg-white border-2 border-emerald-400 rounded-lg px-2.5 py-1.5 font-mono font-bold text-emerald-800"
+                              />
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
+                      );
+                    })()}
 
                     {/* Station Name & Vehicle Number */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
