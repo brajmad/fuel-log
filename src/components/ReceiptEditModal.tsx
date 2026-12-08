@@ -81,20 +81,18 @@ export const ReceiptEditModal: React.FC<ReceiptEditModalProps> = ({
   };
 
   const handleRateChange = (rate: number) => {
-    const updatedAmount = Number((rate * formData.volumeLitres).toFixed(2));
     setFormData((prev) => ({
       ...prev,
       ratePerLitre: rate,
-      amount: updatedAmount,
+      amount: prev.isFixed ? prev.amount : Number((rate * prev.volumeLitres).toFixed(2)),
     }));
   };
 
   const handleVolumeChange = (vol: number) => {
-    const updatedAmount = Number((formData.ratePerLitre * vol).toFixed(2));
     setFormData((prev) => ({
       ...prev,
       volumeLitres: vol,
-      amount: updatedAmount,
+      amount: prev.isFixed ? prev.amount : Number((prev.ratePerLitre * vol).toFixed(2)),
       presetVolume: `${vol.toFixed(2)} L`,
     }));
   };
@@ -511,10 +509,34 @@ export const ReceiptEditModal: React.FC<ReceiptEditModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-slate-600 font-medium mb-1">Calculated Total</label>
-              <div className="w-full bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 text-emerald-700 font-mono font-bold">
-                ₹{formData.amount.toFixed(2)}
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-slate-600 font-medium">Total Amount (₹)</label>
+                {formData.ratePerLitre > 0 &&
+                  formData.volumeLitres > 0 &&
+                  Math.abs(formData.ratePerLitre * formData.volumeLitres - formData.amount) > 0.05 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormData({
+                          ...formData,
+                          amount: Number((formData.ratePerLitre * formData.volumeLitres).toFixed(2)),
+                        })
+                      }
+                      className="text-[10px] font-mono font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                    >
+                      Use ₹{(formData.ratePerLitre * formData.volumeLitres).toFixed(2)}
+                    </button>
+                  )}
               </div>
+              <input
+                type="number"
+                step="0.01"
+                value={formData.amount || ''}
+                onChange={(e) =>
+                  setFormData({ ...formData, amount: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-emerald-700 font-mono font-bold focus:outline-none focus:border-blue-500"
+              />
             </div>
           </div>
 

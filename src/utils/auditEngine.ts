@@ -281,14 +281,13 @@ export function computeAuditMetrics(
   if (receipts.length > 0) {
     const chronoReceipts = [...receipts].sort((a, b) => receiptDateKey(a.date) - receiptDateKey(b.date));
     const lastBill = chronoReceipts[chronoReceipts.length - 1];
-    const lastBillDayNum = parseInt(
-      lastBill.date.split('/')[0] || lastBill.dateDisplay?.split('-')[0] || '1',
-      10
-    );
+    const lastBillKey = receiptDateKey(lastBill.date);
+    const monthPrefix = monthInfo.year * 10000 + (monthInfo.monthIndex + 1) * 100;
     const kmsAfterLastBill = activeDays
       .filter((d) => {
         const dNum = parseInt(d.date.split('-')[0], 10) || 1;
-        return dNum > lastBillDayNum;
+        const dayKey = monthPrefix + dNum;
+        return lastBillKey > 0 ? dayKey > lastBillKey : dNum > (parseInt(lastBill.dateDisplay?.split('-')[0] || '1', 10) || 1);
       })
       .reduce((acc, d) => acc + (d.kms || 0), 0);
     const consumedAfterLastBill = effectiveEff > 0 ? kmsAfterLastBill / effectiveEff : 0;
@@ -299,10 +298,11 @@ export function computeAuditMetrics(
   }
   const closingCarryoverKm = Math.round(closingCarryoverLitres * effectiveEff);
 
-  // Verify line item calculation accuracy: Rate x Volume == Amount
-  const lineItemsValid = receipts.every((r) => {
+  // Verify line item calculation accuracy: Rate x Volume == Amount (for receipts that have rate & volume)
+  const pricedReceipts = receipts.filter((r) => r.ratePerLitre > 0 && r.volumeLitres > 0);
+  const lineItemsValid = pricedReceipts.every((r) => {
     const calc = Number((r.ratePerLitre * r.volumeLitres).toFixed(2));
-    return Math.abs(calc - r.amount) <= 0.02;
+    return Math.abs(calc - r.amount) <= (r.isFixed ? 1.0 : 0.02);
   });
 
   // Check pump meter advance logic for repeat stations

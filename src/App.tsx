@@ -1276,9 +1276,10 @@ export default function App() {
 
   // Explicitly randomize daily travel kilometers across active working days
   const handleRandomizeKms = () => {
-    const randomized = randomizeMonthlyTravelKms(travelDays, receipts, params);
+    const claimReceipts = claimableReceipts(receipts);
+    const randomized = randomizeMonthlyTravelKms(travelDays, claimReceipts, params);
     setTravelDays(randomized);
-    const newSummary = computeAuditMetrics(randomized, claimableReceipts(receipts), params);
+    const newSummary = computeAuditMetrics(randomized, claimReceipts, params);
     showToast(
       `Randomized daily kilometers across ${newSummary.totalDays} active days! Total: ${newSummary.totalKms} km (${newSummary.mileageKmL.toFixed(2)} km/L).`,
       'success'
@@ -1984,7 +1985,12 @@ export default function App() {
                             <span>Price Calibration:</span>
                           </span>
                           <span className="font-semibold font-mono text-[10.5px]">
-                            ₹{receipts.filter((r) => r.isFixed).length > 0 ? (receipts.filter((r) => r.isFixed).reduce((a, b) => a + b.ratePerLitre, 0) / receipts.filter((r) => r.isFixed).length).toFixed(2) : (params.ratePremium || 102.22)} /L
+                            ₹{(() => {
+                              const priced = receipts.filter((r) => r.isFixed && r.ratePerLitre > 0);
+                              return priced.length > 0
+                                ? (priced.reduce((a, b) => a + b.ratePerLitre, 0) / priced.length).toFixed(2)
+                                : params.ratePremium || 102.22;
+                            })()} /L
                           </span>
                         </div>
                       </div>

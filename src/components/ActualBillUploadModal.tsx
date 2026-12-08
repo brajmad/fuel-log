@@ -1351,9 +1351,12 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       <span>All Uploaded Bills Tally Summary (Click any row to switch tab):</span>
                       <span className="text-slate-400 font-normal">
                         Price Sync Target: ₹
-                        {(
-                          stagedBills.reduce((a, b) => a + b.ratePerLitre, 0) / stagedBills.length
-                        ).toFixed(2)}
+                        {(() => {
+                          const priced = stagedBills.filter((b) => b.ratePerLitre > 0);
+                          return priced.length > 0
+                            ? (priced.reduce((a, b) => a + b.ratePerLitre, 0) / priced.length).toFixed(2)
+                            : '0.00';
+                        })()}
                         /L
                       </span>
                     </div>
@@ -1437,16 +1440,46 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Amount (₹)</label>
+                  <label className="block font-medium text-slate-700 mb-1">Fuel Rate (₹/L)</label>
                   <input
                     type="number"
                     step="0.01"
-                    value={manualAmount}
-                    onChange={(e) => {
-                      const a = parseFloat(e.target.value) || 0;
-                      setManualAmount(a);
-                      if (manualRate > 0) setManualVol(Number((a / manualRate).toFixed(2)));
-                    }}
+                    placeholder="0.00"
+                    value={manualRate || ''}
+                    onChange={(e) => setManualRate(parseFloat(e.target.value) || 0)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Volume (L)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={manualVol || ''}
+                    onChange={(e) => setManualVol(parseFloat(e.target.value) || 0)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-medium text-slate-700">Amount (₹)</label>
+                    {manualRate > 0 && manualVol > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setManualAmount(Number((manualRate * manualVol).toFixed(2)))}
+                        className="text-[10px] font-mono font-semibold text-blue-600 hover:text-blue-800 cursor-pointer"
+                      >
+                        Use ₹{(manualRate * manualVol).toFixed(2)}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={manualAmount || ''}
+                    onChange={(e) => setManualAmount(parseFloat(e.target.value) || 0)}
                     className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-emerald-700 font-bold"
                   />
                 </div>

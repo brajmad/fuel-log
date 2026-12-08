@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FuelReceipt, TravelDayRow } from '../types/audit';
 import {
+  claimableReceipts,
   generateCsvData,
   generateMarkdownTable,
   generateTsvForClipboard,
@@ -44,9 +45,10 @@ export const ExpenseLogTable: React.FC<ExpenseLogTableProps> = ({
 
   const activeDays = days.filter((d) => !d.disabled);
   const totalKms = activeDays.reduce((acc, d) => acc + (d.kms || 0), 0);
-  const totalAmount = receipts.reduce((acc, r) => acc + r.amount, 0);
-  const totalFuelLitres = receipts.reduce((acc, r) => acc + r.volumeLitres, 0);
-  const mileageKmL = totalFuelLitres > 0 ? (totalKms / totalFuelLitres).toFixed(2) : '0';
+  const realReceipts = claimableReceipts(receipts);
+  const totalAmount = Number(realReceipts.reduce((acc, r) => acc + r.amount, 0).toFixed(2));
+  const totalFuelLitres = Number(realReceipts.reduce((acc, r) => acc + r.volumeLitres, 0).toFixed(2));
+  const mileageKmL = totalFuelLitres > 0 ? (totalKms / totalFuelLitres).toFixed(2) : '0.00';
   const disabledCount = days.length - activeDays.length;
 
   const handleCopyTsv = async () => {
@@ -326,10 +328,10 @@ export const ExpenseLogTable: React.FC<ExpenseLogTableProps> = ({
                         onChange={(e) => {
                           const val = e.target.value;
                           const trimmed = val.trim();
-                          // Match against existing receipts
-                          const matchedReceipt = receipts.find(
-                            (r) => r.invoiceNumber.toLowerCase() === trimmed.toLowerCase()
-                          );
+                          // Match against claimable real receipts first, falling back to all receipts
+                          const matchedReceipt =
+                            realReceipts.find((r) => r.invoiceNumber.toLowerCase() === trimmed.toLowerCase()) ||
+                            receipts.find((r) => r.invoiceNumber.toLowerCase() === trimmed.toLowerCase());
                           if (matchedReceipt) {
                             onUpdateDay?.(index, {
                               ...row,
