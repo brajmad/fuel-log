@@ -9,6 +9,7 @@ import { FuelReceipt, TravelDayRow, AuditParameters, BrandType, PreviousMonthLog
 import {
   computeAuditMetrics,
   generateCsvData,
+  receiptDateKey,
   generateStandaloneHtml,
   rebalanceAuditWithActualBills,
   randomizeMonthlyTravelKms,
@@ -359,17 +360,18 @@ export default function App() {
   // Save uploaded/anchored actual bills (supports single bill or bulk array of bills)
   const handleSaveActualBills = (actualBills: FuelReceipt | FuelReceipt[]) => {
     const billsArray = Array.isArray(actualBills) ? actualBills : [actualBills];
-    const result = rebalanceAuditWithActualBills(params, travelDays, receipts, billsArray);
-    const updated = result.updatedReceipts.map((r) => ({
-      ...r,
-      customWatermarkUri: bankWatermarkUri || r.customWatermarkUri,
-      showBankWatermark: bankWatermarkUri ? true : r.showBankWatermark,
-    }));
+    // Real bills are saved as-is. They are not "rebalanced" against a budget and no other bills
+    // are generated around them; the claim exports include only these real bills.
+    const existingReal = receipts.filter((r) => r.isFixed);
+    const seen = new Set(existingReal.map((r) => r.invoiceNumber.replace(/\s+/g, '').toUpperCase()));
+    const fresh = billsArray.filter((b) => !seen.has(b.invoiceNumber.replace(/\s+/g, '').toUpperCase()));
+    const updated = [...existingReal, ...fresh].sort((a, b) => receiptDateKey(a.date) - receiptDateKey(b.date));
     setReceipts(updated);
-    setTravelDays(result.updatedTravelDays);
-    const names = billsArray.map((b) => `#${b.invoiceNumber || b.dateDisplay}`).join(', ');
+    const skipped = billsArray.length - fresh.length;
     showToast(
-      `Anchored ${billsArray.length} actual bill(s) (${names}) and dynamically rebalanced month!`,
+      `Saved ${fresh.length} real bill(s)${skipped ? `, skipped ${skipped} duplicate(s)` : ''}. Total ₹${updated
+        .reduce((a, r) => a + r.amount, 0)
+        .toFixed(2)}.`,
       'success'
     );
   };
