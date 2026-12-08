@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { FuelReceipt, BrandType, AuditParameters } from '../types/audit';
 import { parseMonthYear } from '../utils/calendarEngine';
 import { extractPdfTextFromBuffer, parseIndianFuelBillText } from '../utils/billParser';
@@ -25,6 +25,7 @@ export interface StagedBill {
   fileName: string;
   isPdf: boolean;
   previewUri: string;
+  pdfObjectUrl?: string;
   renderedPngUri?: string;
   pagePngUris?: string[];
   hasRealServerPng?: boolean;
@@ -107,6 +108,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
 
   // Staged bills collection supporting single or bulk selection
   const [stagedBills, setStagedBills] = useState<StagedBill[]>([]);
+  const [autoOcr, setAutoOcr] = useState<boolean>(false);
 
   // Active tab index for the Tabbed PDF/PNG Preview & Tally Verification view
   const [activeTabIndex, setActiveTabIndex] = useState<number>(0);
@@ -114,6 +116,17 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
   const [previewZoom, setPreviewZoom] = useState<number>(100);
   const [previewMode, setPreviewMode] = useState<'png' | 'text'>('png');
   const previewScrollRef = useRef<HTMLDivElement | null>(null);
+  const ocrControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const objectUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      ocrControllersRef.current.forEach((ctrl) => ctrl.abort());
+      ocrControllersRef.current.clear();
+      objectUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      objectUrlsRef.current.clear();
+    };
+  }, []);
 
   // Fallback single manual bill if user wants to type without file
   const [manualBrand, setManualBrand] = useState<BrandType>((preferredPump?.brand as BrandType) || 'IOCL');
@@ -125,17 +138,133 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
   const [manualAmount, setManualAmount] = useState<number>(0);
   const [saveError, setSaveError] = useState<string>('');
 
-  // Process a single file with Client-side digital PDF extraction + Server PDF->PNG Screenshot & Real Tesseract OCR
-  const processSingleFile = (file: File, billId: string, fileIdx: number = 0, totalFiles: number = 1) => {
+  const runServerOcrForBill = async (bill: {
+    id: string;
+    fileName: string;
+    isPdf: boolean;
+    mimeType: string;
+    dataUri: string;
+    fileIdx?: number;
+    totalFiles?: number;
+  }) => {
+    if (!bill.dataUri) return;
+    ocrControllersRef.current.get(bill.id)?.abort();
+    const controller = new AbortController();
+    ocrControllersRef.current.set(bill.id, controller);
+
+    setStagedBills((prev) =>
+      prev.map((b) => (b.id === bill.id ? { ...b, isExtracting: true, errorMsg: undefined } : b))
+    );
+
+    try {
+      const res = await fetch('/api/ai/extract-bill-info', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          imageBase64: bill.dataUri,
+          mimeType: bill.mimeType,
+          fileName: bill.fileName,
+          activeMonthYear: params.monthYear || 'October 2026',
+          fileIndex: bill.fileIdx ?? 0,
+          totalFiles: bill.totalFiles ?? 1,
+        }),
+      });
+      const resJson = await res.json();
+      if (res.ok && resJson.success && resJson.data) {
+        const d = resJson.data;
+        setStagedBills((prev) =>
+          prev.map((b) => {
+            if (b.id !== bill.id) return b;
+            const serverPng = resJson.renderedPngUri || b.renderedPngUri || '';
+            const serverPages =
+              Array.isArray(resJson.pagePngUris) && resJson.pagePngUris.length > 0
+                ? resJson.pagePngUris
+                : b.pagePngUris || (serverPng ? [serverPng] : []);
+            const missing: string[] = Array.isArray(resJson.missingFields) ? resJson.missingFields : [];
+            return {
+              ...b,
+              isExtracting: false,
+              isDateExactMatch: b.isDateExactMatch || Boolean(resJson.isDateExactMatch),
+              hasRealServerPng: Boolean(resJson.renderedPngUri || !bill.isPdf),
+              renderedPngUri: serverPng,
+              pagePngUris: serverPages,
+              extractedText: resJson.extractedText || b.extractedText,
+              successMsg: resJson.isComplete ? resJson.message : undefined,
+              errorMsg: resJson.isComplete ? undefined : resJson.message,
+              warnings: Array.isArray(resJson.warnings) ? resJson.warnings : [],
+              missingFields: missing,
+              // Fill only fields still empty so manual edits are never overwritten by delayed OCR.
+              brand: b.brand || (d.brand as BrandType),
+              date: b.date || d.date,
+              time: b.time || d.time,
+              stationName: b.stationName || d.stationName,
+              stationAddress: b.stationAddress || d.stationAddress,
+              invoiceNumber: b.invoiceNumber || d.invoiceNumber,
+              fipNo: b.fipNo || d.fipNo,
+              nozzleNo: b.nozzleNo || d.nozzleNo,
+              productName: b.productName || d.productName,
+              density: b.density || d.density,
+              paymentMode: b.paymentMode || d.paymentMode,
+              presetType: b.presetType || d.presetType,
+              presetValue: b.presetValue || d.presetValue,
+              ratePerLitre: b.ratePerLitre || Number(d.ratePerLitre) || 0,
+              volumeLitres: b.volumeLitres || Number(d.volumeLitres) || 0,
+              amount: b.amount || Number(d.amount) || 0,
+              vehicleNumber: b.vehicleNumber || d.vehicleNumber,
+              pumpAtot: b.pumpAtot || d.pumpAtot,
+              pumpVtot: b.pumpVtot || d.pumpVtot,
+            };
+          })
+        );
+      } else {
+        const msg = resJson?.error || 'Could not read this slip. Enter the details from the slip.';
+        setStagedBills((prev) =>
+          prev.map((b) => (b.id === bill.id ? { ...b, isExtracting: false, errorMsg: msg } : b))
+        );
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        setStagedBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, isExtracting: false } : b)));
+        return;
+      }
+      console.warn('AI extraction error for bill:', err);
+      setStagedBills((prev) =>
+        prev.map((b) =>
+          b.id === bill.id
+            ? { ...b, isExtracting: false, errorMsg: 'OCR failed. Enter the details manually from the slip.' }
+            : b
+        )
+      );
+    } finally {
+      if (ocrControllersRef.current.get(bill.id) === controller) {
+        ocrControllersRef.current.delete(bill.id);
+      }
+    }
+  };
+
+  const cancelServerOcrForBill = (billId: string) => {
+    ocrControllersRef.current.get(billId)?.abort();
+    ocrControllersRef.current.delete(billId);
+    setStagedBills((prev) => prev.map((b) => (b.id === billId ? { ...b, isExtracting: false } : b)));
+  };
+
+  // Process a single file: instant local preview + fast in-browser PDF text check; optional server OCR
+  const processSingleFile = (
+    file: File,
+    billId: string,
+    fileIdx: number = 0,
+    totalFiles: number = 1,
+    runServerOcr: boolean = false
+  ) => {
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const mimeType = isPdf ? 'application/pdf' : (file.type || 'image/jpeg');
 
-    // 1. Client-side PDF text extraction ONLY if digital text exists in the PDF
+    // 1. Instant client-side digital PDF text extraction (no server wait)
     if (isPdf) {
       file.arrayBuffer().then(async (ab) => {
         try {
           const rawPdfText = await extractPdfTextFromBuffer(ab);
-          // Only apply client-side pre-parse if clean digital receipt text was found
           if (rawPdfText && rawPdfText.length > 15) {
             const clientParsed = parseIndianFuelBillText(rawPdfText, {
               fileName: file.name,
@@ -147,7 +276,6 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
             setStagedBills((prev) =>
               prev.map((b) => {
                 if (b.id !== billId) return b;
-                // Fill only fields that are still empty; the server result (below) may already be in.
                 return {
                   ...b,
                   brand: b.brand || clientParsed.brand,
@@ -175,7 +303,6 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
     reader.onload = async (ev) => {
       const dataUri = ev.target?.result as string;
 
-      // Update dataUri and extraction state
       setStagedBills((prev) =>
         prev.map((b) =>
           b.id === billId
@@ -185,87 +312,22 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                 renderedPngUri: !isPdf ? dataUri : b.renderedPngUri,
                 pagePngUris: !isPdf ? [dataUri] : b.pagePngUris,
                 hasRealServerPng: !isPdf ? true : b.hasRealServerPng,
-                isExtracting: true,
+                isExtracting: runServerOcr,
               }
             : b
         )
       );
 
-      try {
-        const res = await fetch('/api/ai/extract-bill-info', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            imageBase64: dataUri,
-            mimeType,
-            fileName: file.name,
-            activeMonthYear: params.monthYear || 'October 2026',
-            fileIndex: fileIdx,
-            totalFiles,
-          }),
+      if (runServerOcr) {
+        await runServerOcrForBill({
+          id: billId,
+          fileName: file.name,
+          isPdf,
+          mimeType,
+          dataUri,
+          fileIdx,
+          totalFiles,
         });
-        const resJson = await res.json();
-        if (res.ok && resJson.success && resJson.data) {
-          const d = resJson.data;
-          setStagedBills((prev) =>
-            prev.map((b) => {
-              if (b.id !== billId) return b;
-              const serverPng = resJson.renderedPngUri || b.renderedPngUri || '';
-              const serverPages =
-                Array.isArray(resJson.pagePngUris) && resJson.pagePngUris.length > 0
-                  ? resJson.pagePngUris
-                  : b.pagePngUris || (serverPng ? [serverPng] : []);
-              const missing: string[] = Array.isArray(resJson.missingFields) ? resJson.missingFields : [];
-              return {
-                ...b,
-                isExtracting: false,
-                isDateExactMatch: Boolean(resJson.isDateExactMatch),
-                hasRealServerPng: Boolean(resJson.renderedPngUri || !isPdf),
-                renderedPngUri: serverPng,
-                pagePngUris: serverPages,
-                extractedText: resJson.extractedText || b.extractedText,
-                successMsg: resJson.isComplete ? resJson.message : undefined,
-                errorMsg: resJson.isComplete ? undefined : resJson.message,
-                warnings: Array.isArray(resJson.warnings) ? resJson.warnings : [],
-                missingFields: missing,
-                // Values come from the slip only; an empty server value keeps whatever the client read.
-                brand: (d.brand as BrandType) || b.brand,
-                date: d.date || b.date,
-                time: d.time || b.time,
-                stationName: d.stationName || b.stationName,
-                stationAddress: d.stationAddress || b.stationAddress,
-                invoiceNumber: d.invoiceNumber || b.invoiceNumber,
-                fipNo: d.fipNo || b.fipNo,
-                nozzleNo: d.nozzleNo || b.nozzleNo,
-                productName: d.productName || b.productName,
-                density: d.density || b.density,
-                paymentMode: d.paymentMode || b.paymentMode,
-                presetType: d.presetType || b.presetType,
-                presetValue: d.presetValue || b.presetValue,
-                ratePerLitre: Number(d.ratePerLitre) || b.ratePerLitre,
-                volumeLitres: Number(d.volumeLitres) || b.volumeLitres,
-                amount: Number(d.amount) || b.amount,
-                vehicleNumber: d.vehicleNumber || b.vehicleNumber,
-                pumpAtot: d.pumpAtot || b.pumpAtot,
-                pumpVtot: d.pumpVtot || b.pumpVtot,
-              };
-            })
-          );
-        } else {
-          const msg = resJson?.error || 'Could not read this slip. Enter the details from the slip.';
-          setStagedBills((prev) =>
-            prev.map((b) => (b.id === billId ? { ...b, isExtracting: false, errorMsg: msg } : b))
-          );
-        }
-      } catch (err) {
-        console.warn('AI extraction error for bill:', err);
-        setStagedBills((prev) =>
-          prev.map((b) =>
-            b.id === billId
-              ? { ...b, isExtracting: false, errorMsg: 'Upload failed. Enter the details from the slip.' }
-              : b
-          )
-        );
       }
     };
     reader.readAsDataURL(file);
@@ -284,17 +346,20 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
     const newStagedList: StagedBill[] = validFiles.map((file, idx) => {
       const billId = `staged-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
       const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      const localObjectUrl = URL.createObjectURL(file);
+      objectUrlsRef.current.add(localObjectUrl);
 
-      // Every field starts empty and is filled only from the slip (OCR) or by the user.
+      // Every field starts empty and is filled only from the slip (manual view, fast PDF text, or optional OCR).
       return {
         id: billId,
         fileName: file.name,
         isPdf,
-        previewUri: '',
+        previewUri: !isPdf ? localObjectUrl : '',
+        pdfObjectUrl: isPdf ? localObjectUrl : undefined,
         renderedPngUri: '',
         pagePngUris: [],
         hasRealServerPng: false,
-        isExtracting: true,
+        isExtracting: autoOcr,
         isVerified: false,
         brand: '',
         date: '',
@@ -322,9 +387,9 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
       return next;
     });
 
-    // Kick off extraction for each file with file index and total files
+    // Kick off instant local preview + optional server OCR
     validFiles.forEach((file, idx) => {
-      processSingleFile(file, newStagedList[idx].id, idx, validFiles.length);
+      processSingleFile(file, newStagedList[idx].id, idx, validFiles.length, autoOcr);
     });
   };
 
@@ -343,7 +408,14 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
   };
 
   const handleRemoveStagedBill = (id: string) => {
+    ocrControllersRef.current.get(id)?.abort();
+    ocrControllersRef.current.delete(id);
     setStagedBills((prev) => {
+      const target = prev.find((b) => b.id === id);
+      if (target?.pdfObjectUrl) {
+        URL.revokeObjectURL(target.pdfObjectUrl);
+        objectUrlsRef.current.delete(target.pdfObjectUrl);
+      }
       const updated = prev.filter((b) => b.id !== id);
       if (activeTabIndex >= updated.length) {
         setActiveTabIndex(Math.max(0, updated.length - 1));
@@ -391,7 +463,6 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
   /** Problems that block saving, per staged bill (empty array = ok). */
   const billProblems = (sb: StagedBill): string[] => {
     const p: string[] = [];
-    if (sb.isExtracting) p.push('still reading');
     if (!sb.brand) p.push('brand');
     if (!isValidDate(sb.date || '')) p.push('date (DD/MM/YYYY)');
     if (!sb.invoiceNumber?.trim()) p.push('invoice / Txn Id');
@@ -442,6 +513,8 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
       return;
     }
     setSaveError('');
+    ocrControllersRef.current.forEach((ctrl) => ctrl.abort());
+    ocrControllersRef.current.clear();
 
     const billsToAnchor: FuelReceipt[] = [];
     const stamp = Date.now();
@@ -597,22 +670,37 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-600 block mt-0.5">
-                    Select 2 or more fuel bills at once. Each PDF is rendered into a scrollable <strong>PNG preview tab</strong> with OCR extraction.
+                    Select 2 or more fuel bills at once. Slips open <strong>instantly</strong> side-by-side so you can read &amp; enter fields manually (or run optional OCR).
                   </span>
                 </div>
               </div>
 
-              <label className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg cursor-pointer font-semibold shadow-xs transition-colors shrink-0 text-xs">
-                <Plus className="w-3.5 h-3.5" />
-                <span>{stagedBills.length > 0 ? 'Add More PDFs' : 'Select Bills (Bulk PDFs)'}</span>
-                <input
-                  type="file"
-                  multiple
-                  accept="image/*,application/pdf,.pdf"
-                  onChange={handleFileInputChange}
-                  className="hidden"
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <label
+                  className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300"
+                  title="Off by default for instant PDF/image preview without waiting on server OCR"
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoOcr}
+                    onChange={(e) => setAutoOcr(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                  />
+                  <span>Auto-OCR on upload</span>
+                </label>
+
+                <label className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg cursor-pointer font-semibold shadow-xs transition-colors shrink-0 text-xs">
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{stagedBills.length > 0 ? 'Add More Bills' : 'Select Bills (PDFs / Images)'}</span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,application/pdf,.pdf"
+                    onChange={handleFileInputChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -687,9 +775,15 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                         >
                           PDF #{idx + 1}
                         </span>
-                        <span className="font-mono">{tabBill.date}</span>
-                        <span>•</span>
-                        <span>{tabBill.brand}</span>
+                        <span className="font-mono truncate max-w-[110px]">
+                          {tabBill.date || tabBill.fileName}
+                        </span>
+                        {tabBill.brand && (
+                          <>
+                            <span>•</span>
+                            <span>{tabBill.brand}</span>
+                          </>
+                        )}
                         <span className="font-mono text-emerald-700">₹{tabBill.amount.toFixed(2)}</span>
                         {tabBill.isVerified ? (
                           <span
@@ -733,7 +827,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                             : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
                         }`}
                       >
-                        PNG Image
+                        {activeBill.isPdf && !activeBill.renderedPngUri ? 'PDF Slip' : 'PNG Image'}
                       </button>
                       <button
                         type="button"
@@ -779,15 +873,12 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     data-testid="pdf-preview-scroll-container"
                     className="relative w-full h-[520px] max-h-[65vh] overflow-y-auto overflow-x-auto p-3 bg-slate-950/90 scroll-smooth"
                   >
-                    {activeBill.isExtracting && !activeBill.renderedPngUri ? (
-                      <div className="h-full flex flex-col items-center justify-center gap-2 text-slate-300">
-                        <div className="w-6 h-6 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-                        <span className="text-[11px]">Rendering PDF &amp; Running OCR...</span>
+                    {previewMode === 'text' ? (
+                      <div className="w-full min-h-full p-3 font-mono text-[11px] text-emerald-300 bg-slate-950 whitespace-pre-wrap leading-relaxed">
+                        {activeBill.extractedText ||
+                          `[Slip: ${activeBill.fileName}]\nBrand: ${activeBill.brand}\nDate: ${activeBill.date} ${activeBill.time}\nInvoice/Txn Id: ${activeBill.invoiceNumber}\nRate: ₹${activeBill.ratePerLitre}/L\nVolume: ${activeBill.volumeLitres} L\nTotal Amount: ₹${activeBill.amount.toFixed(2)}`}
                       </div>
-                    ) : previewMode === 'png' &&
-                      (activeBill.pagePngUris?.length ||
-                        activeBill.renderedPngUri ||
-                        activeBill.previewUri) ? (
+                    ) : activeBill.pagePngUris?.length || activeBill.renderedPngUri ? (
                       <div className="flex flex-col items-center gap-4 min-h-full pb-4">
                         {(activeBill.pagePngUris && activeBill.pagePngUris.length > 0
                           ? activeBill.pagePngUris
@@ -805,17 +896,31 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                             <img
                               data-testid={pgIdx === 0 ? 'active-pdf-png-preview' : `pdf-png-page-${pgIdx}`}
                               src={pageUri}
-                              alt={`PDF PNG Preview Page ${pgIdx + 1} for ${activeBill.fileName}`}
+                              alt={`Slip Preview Page ${pgIdx + 1} for ${activeBill.fileName}`}
                               style={{ width: `${previewZoom}%` }}
                               className="max-w-none h-auto block rounded shadow-lg border border-slate-700 bg-white"
                             />
                           </div>
                         ))}
                       </div>
+                    ) : activeBill.isPdf && (activeBill.pdfObjectUrl || activeBill.previewUri) ? (
+                      <iframe
+                        data-testid="active-pdf-native-preview"
+                        src={activeBill.pdfObjectUrl || activeBill.previewUri}
+                        title={`PDF Preview for ${activeBill.fileName}`}
+                        className="w-full h-full min-h-[480px] rounded bg-white border border-slate-700"
+                      />
+                    ) : activeBill.previewUri ? (
+                      <img
+                        src={activeBill.previewUri}
+                        alt={`Preview for ${activeBill.fileName}`}
+                        style={{ width: `${previewZoom}%` }}
+                        className="max-w-none h-auto block rounded shadow-lg border border-slate-700 bg-white"
+                      />
                     ) : (
-                      <div className="w-full min-h-full p-3 font-mono text-[11px] text-emerald-300 bg-slate-950 whitespace-pre-wrap leading-relaxed">
-                        {activeBill.extractedText ||
-                          `[PDF Document: ${activeBill.fileName}]\nBrand: ${activeBill.brand}\nDate: ${activeBill.date} ${activeBill.time}\nInvoice/Txn Id: ${activeBill.invoiceNumber}\nRate: ₹${activeBill.ratePerLitre}/L\nVolume: ${activeBill.volumeLitres} L\nTotal Amount: ₹${activeBill.amount.toFixed(2)}`}
+                      <div className="h-full flex flex-col items-center justify-center gap-2 text-slate-300">
+                        <div className="w-6 h-6 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
+                        <span className="text-[11px]">Loading slip preview...</span>
                       </div>
                     )}
                   </div>
@@ -901,12 +1006,40 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                             Tab #{activeTabIndex + 1} of {stagedBills.length}
                           </span>
                           <h4 className="font-bold text-slate-900 text-xs">
-                            Tally Extracted Values Against PDF PNG
+                            Enter or Tally Values From Slip
                           </h4>
-                          {activeBill.isExtracting && (
-                            <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[10px] animate-pulse">
-                              Running OCR...
+                          {activeBill.isExtracting ? (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[10px]">
+                              <span className="animate-pulse">Running OCR...</span>
+                              <button
+                                type="button"
+                                onClick={() => cancelServerOcrForBill(activeBill.id)}
+                                className="underline text-red-600 hover:text-red-800 cursor-pointer font-sans font-semibold"
+                              >
+                                Stop
+                              </button>
                             </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!activeBill.previewUri}
+                              onClick={() =>
+                                runServerOcrForBill({
+                                  id: activeBill.id,
+                                  fileName: activeBill.fileName,
+                                  isPdf: activeBill.isPdf,
+                                  mimeType: activeBill.isPdf ? 'application/pdf' : 'image/jpeg',
+                                  dataUri: activeBill.previewUri,
+                                  fileIdx: activeTabIndex,
+                                  totalFiles: stagedBills.length,
+                                })
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                              title="Optional: try server OCR on this slip"
+                            >
+                              <Sparkles className="w-2.5 h-2.5" />
+                              <span>Run OCR</span>
+                            </button>
                           )}
                         </div>
                         <p className="text-[11px] text-slate-500 mt-0.5">
@@ -1075,7 +1208,8 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           <input
                             type="number"
                             step="0.01"
-                            value={activeBill.ratePerLitre}
+                            placeholder="0.00"
+                            value={activeBill.ratePerLitre || ''}
                             onChange={(e) =>
                               updateStagedBillField(
                                 activeBill.id,
@@ -1094,7 +1228,8 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           <input
                             type="number"
                             step="0.01"
-                            value={activeBill.volumeLitres}
+                            placeholder="0.00"
+                            value={activeBill.volumeLitres || ''}
                             onChange={(e) =>
                               updateStagedBillField(
                                 activeBill.id,
@@ -1113,7 +1248,8 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           <input
                             type="number"
                             step="0.01"
-                            value={activeBill.amount}
+                            placeholder="0.00"
+                            value={activeBill.amount || ''}
                             onChange={(e) => {
                               const amt = parseFloat(e.target.value) || 0;
                               updateStagedBillField(activeBill.id, 'amount', amt);

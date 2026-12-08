@@ -1565,16 +1565,21 @@ export function generateStandaloneHtml(
   const receiptsHtml = claimableReceipts(receipts)
     .map((r, idx) => {
       const details = `${esc(r.date)} &bull; ${esc(r.brand)} &bull; ${esc(r.stationName)} &bull; Txn ${esc(r.invoiceNumber)} &bull; &#8377;${r.amount.toFixed(2)}`;
-      return r.uploadedBillImageUri
-        ? `
-  <div class="receipt">
-    <div style="font-size:11px;margin-bottom:6px;">Bill ${idx + 1}: ${details}</div>
-    <img src="${esc(r.uploadedBillImageUri)}" alt="Scanned fuel slip ${idx + 1}" style="width:100%;height:auto;display:block;" />
-  </div>`
-        : `
+      if (!r.uploadedBillImageUri) {
+        return `
   <div class="receipt">
     <div style="font-size:11px;">Bill ${idx + 1}: ${details}</div>
     <div style="font-size:10px;color:#a00;margin-top:4px;">Entered manually, no scan attached.</div>
+  </div>`;
+      }
+      const isPdf = r.uploadedBillImageUri.startsWith('data:application/pdf');
+      const mediaHtml = isPdf
+        ? `<object data="${esc(r.uploadedBillImageUri)}" type="application/pdf" style="width:100%;height:760px;display:block;border:1px solid #cbd5e1;"><p style="font-size:11px;">PDF attached (<a download="bill-${idx + 1}.pdf" href="${esc(r.uploadedBillImageUri)}">Download PDF</a>)</p></object>`
+        : `<img src="${esc(r.uploadedBillImageUri)}" alt="Scanned fuel slip ${idx + 1}" style="width:100%;height:auto;display:block;" />`;
+      return `
+  <div class="receipt">
+    <div style="font-size:11px;margin-bottom:6px;">Bill ${idx + 1}: ${details}</div>
+    ${mediaHtml}
   </div>`;
     })
     .join('\n');
