@@ -1,0 +1,6 @@
+{
+  "name": "FuelAudit POS - Enterprise Fuel Reimbursement & Thermal Slip Generator",
+  "description": "Enterprise fuel reimbursement audit engine and authentic 80mm thermal receipt generator with automated mileage validation, pump terminal emulation, and spreadsheet export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
