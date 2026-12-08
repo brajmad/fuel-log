@@ -480,6 +480,27 @@ export function buildClaimRows(days: TravelDayRow[], receipts: FuelReceipt[]) {
   return { headers: CLAIM_HEADERS, rows, total };
 }
 
+/**
+ * Sets each travel day's bill columns from the real bills dated that day (and clears days
+ * without one), so the on-screen log matches the exported claim sheet.
+ */
+export function applyRealBillsToDays(days: TravelDayRow[], receipts: FuelReceipt[]): TravelDayRow[] {
+  const bills = claimableReceipts(receipts);
+  return days.map((d) => {
+    const dayBills = bills.filter((r) => receiptDayLabel(r.date) === d.date);
+    if (dayBills.length === 0) {
+      return { ...d, billDate: undefined, billNumber: undefined, billAmount: undefined, receiptId: undefined };
+    }
+    return {
+      ...d,
+      billDate: dayBills.map((r) => r.dateDisplay || r.date).join(' / '),
+      billNumber: dayBills.map((r) => r.invoiceNumber).join(' / '),
+      billAmount: Number(dayBills.reduce((a, r) => a + r.amount, 0).toFixed(2)),
+      receiptId: dayBills[0].id,
+    };
+  });
+}
+
 const csvCell = (v: string | number) => {
   const s = String(v ?? '');
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
