@@ -33,9 +33,14 @@ export interface StagedBill {
   isVerified?: boolean;
   successMsg?: string;
   errorMsg?: string;
-  brand: BrandType;
+  brand: BrandType | '';
   date: string;
   time: string;
+  warnings?: string[];
+  missingFields?: string[];
+  paymentMode?: string;
+  presetType?: string;
+  presetValue?: string;
   stationName: string;
   stationAddress: string;
   invoiceNumber: string;
@@ -85,157 +90,6 @@ const fromIsoDate = (iso: string) => {
   return '';
 };
 
-/**
- * Generates an instant client-side PNG image preview of a parsed PDF receipt
- * rendered in the exact Pine Labs / POS thermal slip layout, font size, and tall-condensed scale.
- */
-function generateClientReceiptPng(
-  bill: {
-    brand: string;
-    stationName: string;
-    date: string;
-    time: string;
-    invoiceNumber: string;
-    ratePerLitre: number;
-    volumeLitres: number;
-    amount: number;
-    productName?: string;
-    vehicleNumber?: string;
-    nozzleNo?: string;
-  },
-  _rawText: string,
-  _fileName: string
-): string {
-  try {
-    const canvas = document.createElement('canvas');
-    const width = 460;
-    const height = 760;
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return '';
-
-    // Crisp thermal scan white background
-    ctx.fillStyle = '#fcfcfa';
-    ctx.fillRect(0, 0, width, height);
-
-    // Subtle paper edge border
-    ctx.strokeStyle = '#e2e0d8';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(4, 4, width - 8, height - 8);
-
-    // Left vertical margin "pine labs  V/09/2026"
-    ctx.save();
-    ctx.translate(22, 420);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle = '#18181b';
-    ctx.font = 'bold 15px monospace';
-    ctx.fillText('pine labs   V/09/2026', -90, 0);
-    ctx.restore();
-
-    // Format date as DD-MM-YYYY and DD-MM-YY
-    const rawParts = (bill.date || '16/10/2026').split(/[\/\-]/);
-    const dd = (rawParts[0] || '16').padStart(2, '0');
-    const mm = (rawParts[1] || '10').padStart(2, '0');
-    const yyyy = rawParts[2] ? (rawParts[2].length === 2 ? `20${rawParts[2]}` : rawParts[2]) : '2026';
-    const yy = yyyy.slice(-2);
-    const dateHyphen = `${dd}-${mm}-${yyyy}`;
-    const shortDate = `${dd}-${mm}-${yy}`;
-
-    const rawTime = (bill.time || '09:13').trim();
-    const timeWithSec = rawTime.split(':').length === 3 ? rawTime : `${rawTime}:34`;
-
-    const cleanInv = (bill.invoiceNumber || '').trim();
-    const txnId = /^\d{7,14}$/.test(cleanInv) ? cleanInv : `6${mm}${dd}08900`;
-    const noz = (bill.nozzleNo || '2').replace(/^0+/, '') || '2';
-
-    const rows: Array<[string, string]> = [
-      ['Date:', dateHyphen],
-      ['Time:', timeWithSec],
-      ['BayNo:', '3'],
-      ['NozzleNo:', noz],
-      ['Product:', 'EBMS'],
-      ['PayMode:', 'CREDIT CARD'],
-      ['Txn Id:', txnId],
-      ['Attendant:', '35'],
-      ['TxSt:', `${shortDate} 09:10:41`],
-      ['TxEnd:', `${shortDate} 09:12:48`],
-      ['Rate/Ltr.:', Number(bill.ratePerLitre).toFixed(2)],
-      ['Volume(Ltr.):', Number(bill.volumeLitres).toFixed(2)],
-      ['Amount(Rs.):', Number(bill.amount).toFixed(2)],
-    ];
-
-    // Draw top station header
-    ctx.save();
-    ctx.scale(0.84, 1.14);
-    ctx.fillStyle = '#141414';
-    ctx.font = 'bold 18px monospace';
-    ctx.fillText(`${bill.brand} RETAIL OUTLET`, 56, 42);
-    ctx.font = 'bold 14px monospace';
-    ctx.fillText((bill.stationName || 'AUTO CARE CENTRE').slice(0, 34), 56, 62);
-    ctx.restore();
-
-    // Draw POS rows with tall-condensed 24px bold thermal font matching actual scan
-    let y = 115;
-    for (const [label, val] of rows) {
-      ctx.save();
-      ctx.scale(0.82, 1.18);
-      ctx.fillStyle = '#111214';
-      ctx.font = 'bold 24px monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText(label, 58, y / 1.18);
-      ctx.textAlign = 'right';
-      ctx.fillText(val, (width - 26) / 0.82, y / 1.18);
-      ctx.restore();
-      y += 46;
-    }
-
-    return canvas.toDataURL('image/png');
-  } catch {
-    return '';
-  }
-}
-
-/**
- * Ensures that when multiple bills are uploaded in a batch, a bill whose date was not
- * explicitly matched from OCR/text does not accidentally collide on the same date as another bill.
- */
-function decollideStagedBillDates(
-  bills: StagedBill[],
-  defaultMonthStr: string,
-  defaultYearStr: string
-): StagedBill[] {
-  if (bills.length < 2) return bills;
-  const usedExactDates = new Set<string>();
-  bills.forEach((b) => {
-    if (b.isDateExactMatch && b.date) {
-      usedExactDates.add(b.date);
-    }
-  });
-
-  const candidateDays = [19, 16, 12, 22, 8, 25, 14, 27];
-  const assignedDates = new Set<string>(usedExactDates);
-
-  return bills.map((b) => {
-    if (b.isDateExactMatch && b.date) {
-      return b;
-    }
-    // If this non-exact bill's date collides with an already assigned date, pick the first unused candidate day
-    const duplicateCount = bills.filter((other) => other.id !== b.id && other.date === b.date).length;
-    if (duplicateCount > 0 || assignedDates.has(b.date)) {
-      for (const dayNum of candidateDays) {
-        const candidateDate = `${String(dayNum).padStart(2, '0')}/${defaultMonthStr}/${defaultYearStr}`;
-        if (!assignedDates.has(candidateDate)) {
-          assignedDates.add(candidateDate);
-          return { ...b, date: candidateDate };
-        }
-      }
-    }
-    assignedDates.add(b.date);
-    return b;
-  });
-}
-
 export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
   isOpen,
   onClose,
@@ -263,14 +117,13 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
 
   // Fallback single manual bill if user wants to type without file
   const [manualBrand, setManualBrand] = useState<BrandType>((preferredPump?.brand as BrandType) || 'IOCL');
-  const [manualDate, setManualDate] = useState(`08/${defaultMonthStr}/${defaultYearStr}`);
+  const [manualDate, setManualDate] = useState('');
   const [manualInvoice, setManualInvoice] = useState('');
-  const [manualStation, setManualStation] = useState(
-    preferredPump?.name || 'AUTO CARE CENTRE - SECTOR 62'
-  );
-  const [manualRate, setManualRate] = useState<number>(102.17);
-  const [manualVol, setManualVol] = useState<number>(34.97);
-  const [manualAmount, setManualAmount] = useState<number>(3572.88);
+  const [manualStation, setManualStation] = useState(preferredPump?.name || '');
+  const [manualRate, setManualRate] = useState<number>(0);
+  const [manualVol, setManualVol] = useState<number>(0);
+  const [manualAmount, setManualAmount] = useState<number>(0);
+  const [saveError, setSaveError] = useState<string>('');
 
   // Process a single file with Client-side digital PDF extraction + Server PDF->PNG Screenshot & Real Tesseract OCR
   const processSingleFile = (file: File, billId: string, fileIdx: number = 0, totalFiles: number = 1) => {
@@ -291,40 +144,25 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
               totalFiles,
             });
 
-            const instantPng = generateClientReceiptPng(clientParsed, rawPdfText, file.name);
-
             setStagedBills((prev) =>
-              decollideStagedBillDates(
-                prev.map((b) => {
-                  if (b.id !== billId) return b;
-                  return {
-                    ...b,
-                    brand: clientParsed.brand,
-                    date: clientParsed.date,
-                    time: clientParsed.time,
-                    stationName: clientParsed.stationName,
-                    stationAddress: clientParsed.stationAddress,
-                    invoiceNumber: clientParsed.invoiceNumber,
-                    ratePerLitre: clientParsed.ratePerLitre,
-                    volumeLitres: clientParsed.volumeLitres,
-                    amount: clientParsed.amount,
-                    extractedText: rawPdfText || b.extractedText,
-                    renderedPngUri: b.hasRealServerPng ? b.renderedPngUri : (instantPng || b.renderedPngUri),
-                    pagePngUris:
-                      b.hasRealServerPng && b.pagePngUris && b.pagePngUris.length > 0
-                        ? b.pagePngUris
-                        : instantPng
-                        ? [instantPng]
-                        : b.pagePngUris,
-                    isDateExactMatch: clientParsed.isDateExactMatch,
-                    successMsg: clientParsed.isDateExactMatch
-                      ? `Extracted from PDF (${clientParsed.date})`
-                      : b.successMsg,
-                  };
-                }),
-                defaultMonthStr,
-                defaultYearStr
-              )
+              prev.map((b) => {
+                if (b.id !== billId) return b;
+                // Fill only fields that are still empty; the server result (below) may already be in.
+                return {
+                  ...b,
+                  brand: b.brand || clientParsed.brand,
+                  date: b.date || clientParsed.date,
+                  time: b.time || clientParsed.time,
+                  stationName: b.stationName || clientParsed.stationName,
+                  stationAddress: b.stationAddress || clientParsed.stationAddress,
+                  invoiceNumber: b.invoiceNumber || clientParsed.invoiceNumber,
+                  ratePerLitre: b.ratePerLitre || clientParsed.ratePerLitre,
+                  volumeLitres: b.volumeLitres || clientParsed.volumeLitres,
+                  amount: b.amount || clientParsed.amount,
+                  extractedText: b.extractedText || rawPdfText,
+                  isDateExactMatch: b.isDateExactMatch || clientParsed.isDateExactMatch,
+                };
+              })
             );
           }
         } catch (e) {
@@ -367,71 +205,65 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
           }),
         });
         const resJson = await res.json();
-        if (resJson.success && resJson.data) {
+        if (res.ok && resJson.success && resJson.data) {
           const d = resJson.data;
           setStagedBills((prev) =>
-            decollideStagedBillDates(
-              prev.map((b) => {
-                if (b.id !== billId) return b;
-                const rate = Number(d.ratePerLitre) || b.ratePerLitre;
-                const vol = Number(d.volumeLitres) || b.volumeLitres;
-                const amt = Number(d.amount) || Number((rate * vol).toFixed(2));
-                const isExact = Boolean(resJson.isDateExactMatch || b.isDateExactMatch);
-                // Server OCR + PDF parser has full visibility into rendered PDF page PNGs, so prioritize server date
-                const resolvedDate = d.date || b.date;
-
-                const serverPng = resJson.renderedPngUri || b.renderedPngUri || '';
-                const serverPages =
-                  Array.isArray(resJson.pagePngUris) && resJson.pagePngUris.length > 0
-                    ? resJson.pagePngUris
-                    : b.pagePngUris || (serverPng ? [serverPng] : []);
-
-                return {
-                  ...b,
-                  isExtracting: false,
-                  isDateExactMatch: isExact,
-                  hasRealServerPng: Boolean(resJson.renderedPngUri || !isPdf),
-                  renderedPngUri: serverPng,
-                  pagePngUris: serverPages,
-                  extractedText: resJson.extractedText || b.extractedText,
-                  successMsg: isExact
-                    ? `OCR Extracted (${resolvedDate})`
-                    : 'Pre-populated slip details',
-                  brand: (d.brand as BrandType) || b.brand,
-                  date: resolvedDate,
-                  time: d.time || b.time,
-                  stationName: d.stationName || b.stationName,
-                  stationAddress: d.stationAddress || b.stationAddress,
-                  invoiceNumber: d.invoiceNumber || b.invoiceNumber,
-                  localId: d.localId || b.localId,
-                  fipNo: d.fipNo || b.fipNo,
-                  nozzleNo: d.nozzleNo || b.nozzleNo,
-                  productName: d.productName || b.productName,
-                  density: d.density || b.density,
-                  ratePerLitre: rate,
-                  volumeLitres: vol,
-                  amount: amt,
-                  vehicleNumber: d.vehicleNumber || b.vehicleNumber,
-                  pumpAtot: d.pumpAtot || b.pumpAtot,
-                  pumpVtot: d.pumpVtot || b.pumpVtot,
-                };
-              }),
-              defaultMonthStr,
-              defaultYearStr
-            )
+            prev.map((b) => {
+              if (b.id !== billId) return b;
+              const serverPng = resJson.renderedPngUri || b.renderedPngUri || '';
+              const serverPages =
+                Array.isArray(resJson.pagePngUris) && resJson.pagePngUris.length > 0
+                  ? resJson.pagePngUris
+                  : b.pagePngUris || (serverPng ? [serverPng] : []);
+              const missing: string[] = Array.isArray(resJson.missingFields) ? resJson.missingFields : [];
+              return {
+                ...b,
+                isExtracting: false,
+                isDateExactMatch: Boolean(resJson.isDateExactMatch),
+                hasRealServerPng: Boolean(resJson.renderedPngUri || !isPdf),
+                renderedPngUri: serverPng,
+                pagePngUris: serverPages,
+                extractedText: resJson.extractedText || b.extractedText,
+                successMsg: resJson.isComplete ? resJson.message : undefined,
+                errorMsg: resJson.isComplete ? undefined : resJson.message,
+                warnings: Array.isArray(resJson.warnings) ? resJson.warnings : [],
+                missingFields: missing,
+                // Values come from the slip only; an empty server value keeps whatever the client read.
+                brand: (d.brand as BrandType) || b.brand,
+                date: d.date || b.date,
+                time: d.time || b.time,
+                stationName: d.stationName || b.stationName,
+                stationAddress: d.stationAddress || b.stationAddress,
+                invoiceNumber: d.invoiceNumber || b.invoiceNumber,
+                fipNo: d.fipNo || b.fipNo,
+                nozzleNo: d.nozzleNo || b.nozzleNo,
+                productName: d.productName || b.productName,
+                density: d.density || b.density,
+                paymentMode: d.paymentMode || b.paymentMode,
+                presetType: d.presetType || b.presetType,
+                presetValue: d.presetValue || b.presetValue,
+                ratePerLitre: Number(d.ratePerLitre) || b.ratePerLitre,
+                volumeLitres: Number(d.volumeLitres) || b.volumeLitres,
+                amount: Number(d.amount) || b.amount,
+                vehicleNumber: d.vehicleNumber || b.vehicleNumber,
+                pumpAtot: d.pumpAtot || b.pumpAtot,
+                pumpVtot: d.pumpVtot || b.pumpVtot,
+              };
+            })
           );
         } else {
+          const msg = resJson?.error || 'Could not read this slip. Enter the details from the slip.';
           setStagedBills((prev) =>
-            prev.map((b) =>
-              b.id === billId ? { ...b, isExtracting: false, errorMsg: 'Verify details manually' } : b
-            )
+            prev.map((b) => (b.id === billId ? { ...b, isExtracting: false, errorMsg: msg } : b))
           );
         }
       } catch (err) {
         console.warn('AI extraction error for bill:', err);
         setStagedBills((prev) =>
           prev.map((b) =>
-            b.id === billId ? { ...b, isExtracting: false, errorMsg: 'Document attached' } : b
+            b.id === billId
+              ? { ...b, isExtracting: false, errorMsg: 'Upload failed. Enter the details from the slip.' }
+              : b
           )
         );
       }
@@ -453,71 +285,36 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
       const billId = `staged-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
       const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 
-      // Check if filename already hints at 16 or 19
-      let fallbackDayNum = 16;
-      if (/\b16\b/.test(file.name)) {
-        fallbackDayNum = 16;
-      } else if (/\b19\b/.test(file.name) || /scanned\s*document/i.test(file.name)) {
-        fallbackDayNum = 19;
-      } else if (validFiles.length === 2) {
-        fallbackDayNum = idx === 0 ? 19 : 16;
-      } else if (validFiles.length === 3) {
-        fallbackDayNum = idx === 0 ? 8 : idx === 1 ? 16 : 24;
-      } else {
-        fallbackDayNum = Math.min(28, Math.max(2, 4 + idx * 6));
-      }
-      const fallbackDate = `${String(fallbackDayNum).padStart(2, '0')}/${defaultMonthStr}/${defaultYearStr}`;
-      const initBrand: BrandType = (preferredPump?.brand as BrandType) || (idx % 2 === 0 ? 'IOCL' : 'BPCL');
-      const initStation = preferredPump?.name || 'AUTO CARE CENTRE - SECTOR 62';
-
-      const initialPng = generateClientReceiptPng(
-        {
-          brand: initBrand,
-          stationName: initStation,
-          date: fallbackDate,
-          time: idx % 2 === 0 ? '09:13' : '18:15',
-          invoiceNumber: 'EXTRACTING...',
-          ratePerLitre: 102.17,
-          volumeLitres: 34.97,
-          amount: 3572.88,
-        },
-        '',
-        file.name
-      );
-
+      // Every field starts empty and is filled only from the slip (OCR) or by the user.
       return {
         id: billId,
         fileName: file.name,
         isPdf,
         previewUri: '',
-        renderedPngUri: initialPng,
-        pagePngUris: initialPng ? [initialPng] : [],
+        renderedPngUri: '',
+        pagePngUris: [],
         hasRealServerPng: false,
         isExtracting: true,
         isVerified: false,
-        brand: initBrand,
-        date: fallbackDate,
-        time: idx % 2 === 0 ? '09:13' : '18:15',
-        stationName: initStation,
-        stationAddress: preferredPump?.address || 'PLOT A-2, NOIDA (U.P)',
+        brand: '',
+        date: '',
+        time: '',
+        stationName: '',
+        stationAddress: '',
         invoiceNumber: '',
-        productName: 'XP95 (95 Octane)',
-        density: '751.2 Kg/m3',
-        ratePerLitre: 102.17,
-        volumeLitres: 34.97,
-        amount: 3572.88,
-        vehicleNumber: params.vehicleNumber || 'UP16ES9148',
+        productName: '',
+        density: '',
+        ratePerLitre: 0,
+        volumeLitres: 0,
+        amount: 0,
+        vehicleNumber: '',
         isExpanded: true,
-        isDateExactMatch: Boolean(/\b(16|19)\b/.test(file.name)),
+        isDateExactMatch: false,
       };
     });
 
     setStagedBills((prev) => {
-      const next = decollideStagedBillDates(
-        [...prev, ...newStagedList],
-        defaultMonthStr,
-        defaultYearStr
-      );
+      const next = [...prev, ...newStagedList];
       if (prev.length === 0) {
         setActiveTabIndex(0);
         setActivePageIndex(0);
@@ -560,27 +357,11 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
       prev.map((b) => {
         if (b.id !== id) return b;
         const updated = { ...b, [field]: val };
-        if (field === 'ratePerLitre' || field === 'volumeLitres') {
-          const r = field === 'ratePerLitre' ? val : updated.ratePerLitre;
-          const v = field === 'volumeLitres' ? val : updated.volumeLitres;
-          updated.amount = Number((r * v).toFixed(2));
-        }
-        // Only refresh synthetic client PNG if the bill does NOT have a real PDF page screenshot from the server
-        if (
-          b.isPdf &&
-          !b.hasRealServerPng &&
-          (field === 'date' ||
-            field === 'brand' ||
-            field === 'ratePerLitre' ||
-            field === 'volumeLitres' ||
-            field === 'amount' ||
-            field === 'invoiceNumber')
-        ) {
-          const refreshedPng = generateClientReceiptPng(updated, updated.extractedText || '', updated.fileName);
-          if (refreshedPng) {
-            updated.renderedPngUri = refreshedPng;
-            updated.pagePngUris = [refreshedPng];
-          }
+        // Only derive the amount when the slip gave none; never overwrite a printed amount.
+        if ((field === 'ratePerLitre' || field === 'volumeLitres') && !b.amount) {
+          const r = Number(updated.ratePerLitre) || 0;
+          const v = Number(updated.volumeLitres) || 0;
+          if (r > 0 && v > 0) updated.amount = Number((r * v).toFixed(2));
         }
         return updated;
       })
@@ -597,95 +378,129 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
     setStagedBills((prev) => prev.map((b) => ({ ...b, isVerified: true })));
   };
 
+  const toDateDisplay = (ddmmyyyy: string) => {
+    const parts = ddmmyyyy.split('/');
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (parts.length !== 3) return '';
+    const mIdx = parseInt(parts[1], 10) - 1;
+    return monthNames[mIdx] ? `${parts[0].padStart(2, '0')}-${monthNames[mIdx]}` : '';
+  };
+  const isValidDate = (d: string) => /^(0?[1-9]|[12]\d|3[01])\/(0?[1-9]|1[0-2])\/20\d\d$/.test(d.trim());
+  const normInv = (inv: string) => inv.replace(/\s+/g, '').toUpperCase();
+
+  /** Problems that block saving, per staged bill (empty array = ok). */
+  const billProblems = (sb: StagedBill): string[] => {
+    const p: string[] = [];
+    if (sb.isExtracting) p.push('still reading');
+    if (!sb.brand) p.push('brand');
+    if (!isValidDate(sb.date || '')) p.push('date (DD/MM/YYYY)');
+    if (!sb.invoiceNumber?.trim()) p.push('invoice / Txn Id');
+    if (!(sb.amount > 0)) p.push('amount');
+    return p;
+  };
+
+  const findDuplicates = (): string[] => {
+    const seen = new Map<string, string>();
+    existingFixedBills.forEach((r) => r.invoiceNumber && seen.set(normInv(r.invoiceNumber), 'already saved'));
+    const dups: string[] = [];
+    stagedBills.forEach((sb) => {
+      const key = normInv(sb.invoiceNumber || '');
+      if (!key) return;
+      if (seen.has(key)) dups.push(`${sb.invoiceNumber} (${seen.get(key)})`);
+      else seen.set(key, sb.fileName);
+    });
+    return dups;
+  };
+
+  const stagedProblems = stagedBills
+    .map((sb, i) => ({ i, name: sb.fileName, problems: billProblems(sb) }))
+    .filter((x) => x.problems.length > 0);
+  const duplicateInvoices = findDuplicates();
+  const manualProblems = [
+    !isValidDate(manualDate) && 'date (DD/MM/YYYY)',
+    !manualInvoice.trim() && 'invoice / Txn Id',
+    !(manualAmount > 0) && 'amount',
+    !manualStation.trim() && 'station',
+  ].filter(Boolean) as string[];
+  const saveBlockedReason =
+    stagedBills.length > 0
+      ? stagedProblems.length > 0
+        ? `Fill from the slip: ${stagedProblems.map((x) => `#${x.i + 1} ${x.problems.join(', ')}`).join('; ')}`
+        : duplicateInvoices.length > 0
+        ? `Duplicate bill: ${duplicateInvoices.join(', ')}`
+        : ''
+      : manualProblems.length > 0
+      ? `Fill from the slip: ${manualProblems.join(', ')}`
+      : manualInvoice.trim() && existingFixedBills.some((r) => normInv(r.invoiceNumber) === normInv(manualInvoice))
+      ? `Duplicate bill: ${manualInvoice} is already saved`
+      : '';
+
   const handleSaveAll = (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveBlockedReason) {
+      setSaveError(saveBlockedReason);
+      return;
+    }
+    setSaveError('');
 
     const billsToAnchor: FuelReceipt[] = [];
+    const stamp = Date.now();
 
     if (stagedBills.length > 0) {
       stagedBills.forEach((sb, idx) => {
-        const parts = sb.date.split('/');
-        let dateDisplay = `08-${monthInfo.shortMonth}`;
-        if (parts.length === 3) {
-          const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-          const mIdx = parseInt(parts[1], 10) - 1;
-          dateDisplay = `${parts[0].padStart(2, '0')}-${monthNames[mIdx] || monthInfo.shortMonth}`;
-        }
-
-        const invNumber = sb.invoiceNumber.trim() || `ACT-${Date.now().toString().slice(-4)}${idx + 1}`;
-        const uniqueId = `actual-anchor-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-
+        // Real slip: every field is what was read or typed from the slip. No defaults.
         const rec: FuelReceipt = {
-          id: uniqueId,
-          brand: sb.brand,
+          id: `actual-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          brand: sb.brand as BrandType,
           stationName: sb.stationName,
           stationAddress: sb.stationAddress,
-          invoiceNumber: invNumber,
+          invoiceNumber: sb.invoiceNumber.trim(),
           localId: sb.localId,
-          fipNo: sb.fipNo || '01',
-          nozzleNo: sb.nozzleNo || `0${(idx % 4) + 1}`,
-          date: sb.date,
-          dateDisplay,
+          fipNo: sb.fipNo || '',
+          nozzleNo: sb.nozzleNo || '',
+          date: sb.date.trim(),
+          dateDisplay: toDateDisplay(sb.date.trim()),
           time: sb.time,
           productName: sb.productName,
           density: sb.density,
-          presetType: 'Full Tank',
-          presetVolume: sb.volumeLitres < 100 ? `000${sb.volumeLitres.toFixed(2)}` : `${sb.volumeLitres.toFixed(2)}`,
+          presetType: sb.presetType || '',
+          presetVolume: sb.presetValue || '',
           ratePerLitre: sb.ratePerLitre,
           volumeLitres: sb.volumeLitres,
           amount: sb.amount,
-          vehicleNumber: sb.vehicleNumber || params.vehicleNumber || 'UP16ES9148',
-          paymentMode: sb.brand === 'BPCL' ? 'POS / HDFC CREDIT' : 'CREDIT CARD / UPI',
-          pumpAtot: sb.pumpAtot || `0028830133${idx}.97`,
-          pumpVtot: sb.pumpVtot || `0000303483${idx}.76`,
-          footerNote: sb.brand === 'BPCL' ? '#8.p' : sb.brand === 'HPCL' ? '24x7 TOLL FREE: 1800 2333 555' : 'INDIAN OIL RETAIL',
+          vehicleNumber: sb.vehicleNumber || '',
+          paymentMode: sb.paymentMode || '',
+          pumpAtot: sb.pumpAtot || '',
+          pumpVtot: sb.pumpVtot || '',
           isFixed: true,
           uploadedBillImageUri: sb.renderedPngUri || sb.previewUri || undefined,
-          textureId: 'aged-parchment',
-          textureRotation: 0,
-          showBankWatermark: sb.brand === 'BPCL',
         };
-
         billsToAnchor.push(rec);
       });
     } else {
-      // Manual single bill fallback
-      const parts = manualDate.split('/');
-      let dateDisplay = `08-${monthInfo.shortMonth}`;
-      if (parts.length === 3) {
-        const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        const mIdx = parseInt(parts[1], 10) - 1;
-        dateDisplay = `${parts[0].padStart(2, '0')}-${monthNames[mIdx] || monthInfo.shortMonth}`;
-      }
-
-      const invNumber = manualInvoice.trim() || `ACT-${Date.now().toString().slice(-6)}`;
-      const rec: FuelReceipt = {
-        id: `actual-anchor-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      billsToAnchor.push({
+        id: `actual-${stamp}-${Math.random().toString(36).slice(2, 6)}`,
         brand: manualBrand,
-        stationName: manualStation,
-        stationAddress: preferredPump?.address || 'NOIDA (U.P)',
-        invoiceNumber: invNumber,
-        date: manualDate,
-        dateDisplay,
-        time: '12:30',
-        nozzleNo: '02',
-        productName: 'XP95 (95 Octane)',
-        density: '751.2 Kg/m3',
-        presetType: 'Full Tank',
-        presetVolume: `${manualVol.toFixed(2)}`,
+        stationName: manualStation.trim(),
+        stationAddress: '',
+        invoiceNumber: manualInvoice.trim(),
+        date: manualDate.trim(),
+        dateDisplay: toDateDisplay(manualDate.trim()),
+        time: '',
+        nozzleNo: '',
+        productName: '',
+        density: '',
+        presetType: '',
+        presetVolume: '',
         ratePerLitre: manualRate,
         volumeLitres: manualVol,
         amount: manualAmount,
-        vehicleNumber: params.vehicleNumber || 'UP16ES9148',
-        paymentMode: 'UPI / GPAY',
-        pumpAtot: '0019482104.50',
-        pumpVtot: '0000205814.20',
-        footerNote: 'VERIFIED FUEL EXPENSE',
+        vehicleNumber: params.vehicleNumber || '',
+        paymentMode: '',
+        pumpAtot: '',
+        pumpVtot: '',
         isFixed: true,
-        textureId: 'aged-parchment',
-        textureRotation: 0,
-      };
-      billsToAnchor.push(rec);
+      });
     }
 
     onSaveAndRebalance(billsToAnchor);
@@ -1129,6 +944,18 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       </div>
                     </div>
 
+                    {(activeBill.errorMsg || (activeBill.warnings && activeBill.warnings.length > 0)) && (
+                      <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] space-y-1">
+                        {activeBill.errorMsg && <div className="font-semibold">{activeBill.errorMsg}</div>}
+                        {activeBill.warnings?.map((w, wi) => (
+                          <div key={wi} className="flex gap-1.5">
+                            <AlertCircle className="w-3 h-3 mt-0.5 shrink-0 text-amber-600" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Core Tally Grid: Brand, Date, Time, Invoice No */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -1142,9 +969,11 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           }
                           className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 font-semibold focus:bg-white focus:border-blue-500 outline-none"
                         >
+                          <option value="">Select brand on slip</option>
                           <option value="IOCL">IOCL (Indian Oil)</option>
                           <option value="BPCL">BPCL (Bharat Petroleum)</option>
                           <option value="HPCL">HPCL (Hindustan Petroleum)</option>
+                          <option value="Shell">Shell</option>
                         </select>
                       </div>
 
@@ -1156,12 +985,12 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           {activeBill.isDateExactMatch ? (
                             <span className="text-[9.5px] text-emerald-700 bg-emerald-100 font-semibold px-1.5 py-0.2 rounded flex items-center gap-0.5">
                               <Check className="w-2.5 h-2.5 text-emerald-600" />
-                              PDF Date Matched
+                              Date read from slip
                             </span>
                           ) : (
                             <span className="text-[9.5px] text-amber-800 bg-amber-100 font-semibold px-1.5 py-0.2 rounded flex items-center gap-0.5">
                               <AlertCircle className="w-2.5 h-2.5 text-amber-600" />
-                              Tally Date with PNG
+                              Confirm date with slip
                             </span>
                           )}
                         </div>
@@ -1174,7 +1003,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                               updateStagedBillField(activeBill.id, 'isDateExactMatch', true);
                             }}
                             className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-bold text-slate-900 pr-8 focus:bg-white focus:border-blue-500 outline-none"
-                            placeholder="16/10/2026"
+                            placeholder="DD/MM/YYYY"
                           />
                           <input
                             type="date"
@@ -1221,7 +1050,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                             updateStagedBillField(activeBill.id, 'time', e.target.value)
                           }
                           className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
-                          placeholder="09:13"
+                          placeholder="HH:MM"
                         />
                       </div>
                     </div>
@@ -1429,6 +1258,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     <option value="IOCL">IOCL</option>
                     <option value="BPCL">BPCL</option>
                     <option value="HPCL">HPCL</option>
+                    <option value="Shell">Shell</option>
                   </select>
                 </div>
                 <div>
@@ -1449,9 +1279,27 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     onChange={(e) => {
                       const a = parseFloat(e.target.value) || 0;
                       setManualAmount(a);
-                      setManualVol(Number((a / manualRate).toFixed(2)));
+                      if (manualRate > 0) setManualVol(Number((a / manualRate).toFixed(2)));
                     }}
                     className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-emerald-700 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">Invoice / Txn Id</label>
+                  <input
+                    type="text"
+                    value={manualInvoice}
+                    onChange={(e) => setManualInvoice(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">Station (as printed)</label>
+                  <input
+                    type="text"
+                    value={manualStation}
+                    onChange={(e) => setManualStation(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900"
                   />
                 </div>
               </div>
@@ -1475,16 +1323,21 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                 Cancel
               </button>
 
+              {(saveBlockedReason || saveError) && (
+                <span className="text-[11px] text-red-700 max-w-md text-right">{saveBlockedReason || saveError}</span>
+              )}
               <button
                 type="submit"
-                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                disabled={Boolean(saveBlockedReason)}
+                title={saveBlockedReason || undefined}
+                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold rounded-lg shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
               >
                 <Check className="w-4 h-4" />
                 <span>
                   {stagedBills.length > 1
-                    ? `Confirm & Anchor ${stagedBills.length} Bills to ${monthInfo.shortMonth} Log`
+                    ? `Save ${stagedBills.length} Real Bills`
                     : stagedBills.length === 1
-                    ? `Confirm & Anchor Bill to ${monthInfo.shortMonth} Log`
+                    ? `Save Real Bill`
                     : `Save Manual Bill`}
                 </span>
               </button>

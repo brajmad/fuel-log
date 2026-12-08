@@ -9,6 +9,9 @@ import { FuelReceipt, TravelDayRow, AuditParameters, BrandType, PreviousMonthLog
 import {
   computeAuditMetrics,
   generateCsvData,
+  receiptDateKey,
+  claimableReceipts,
+  applyRealBillsToDays,
   generateStandaloneHtml,
   rebalanceAuditWithActualBills,
   randomizeMonthlyTravelKms,
@@ -353,40 +356,40 @@ export default function App() {
   }, [travelDays]);
 
   // Live computed audit summary
-  const summary = computeAuditMetrics(travelDays, receipts, params);
+  // Claim figures are computed from real bills only.
+  const summary = computeAuditMetrics(travelDays, claimableReceipts(receipts), params);
   const currentMonthInfo = parseMonthYear(params.monthYear || 'September 2026');
 
   // Save uploaded/anchored actual bills (supports single bill or bulk array of bills)
   const handleSaveActualBills = (actualBills: FuelReceipt | FuelReceipt[]) => {
     const billsArray = Array.isArray(actualBills) ? actualBills : [actualBills];
-    const result = rebalanceAuditWithActualBills(params, travelDays, receipts, billsArray);
-    const updated = result.updatedReceipts.map((r) => ({
-      ...r,
-      customWatermarkUri: bankWatermarkUri || r.customWatermarkUri,
-      showBankWatermark: bankWatermarkUri ? true : r.showBankWatermark,
-    }));
+    // Real bills are saved as-is. They are not "rebalanced" against a budget and no other bills
+    // are generated around them; the claim exports include only these real bills.
+    const existingReal = receipts.filter((r) => r.isFixed);
+    const seen = new Set(existingReal.map((r) => r.invoiceNumber.replace(/\s+/g, '').toUpperCase()));
+    const fresh = billsArray.filter((b) => !seen.has(b.invoiceNumber.replace(/\s+/g, '').toUpperCase()));
+    const updated = [...existingReal, ...fresh].sort((a, b) => receiptDateKey(a.date) - receiptDateKey(b.date));
     setReceipts(updated);
-    setTravelDays(result.updatedTravelDays);
-    const names = billsArray.map((b) => `#${b.invoiceNumber || b.dateDisplay}`).join(', ');
+    setTravelDays(applyRealBillsToDays(travelDays, updated));
+    const skipped = billsArray.length - fresh.length;
     showToast(
-      `Anchored ${billsArray.length} actual bill(s) (${names}) and dynamically rebalanced month!`,
+      `Saved ${fresh.length} real bill(s)${skipped ? `, skipped ${skipped} duplicate(s)` : ''}. Total ₹${updated
+        .reduce((a, r) => a + r.amount, 0)
+        .toFixed(2)}.`,
       'success'
     );
   };
 
   // Remove / un-anchor a fixed bill
   const handleRemoveFixedBill = (billId: string) => {
+    // Removing a real bill takes it out of the claim; nothing is generated in its place.
     const targetBill = receipts.find((r) => r.id === billId);
-    const updatedReceipts = receipts.map((r) => {
-      if (r.id === billId || (targetBill && r.invoiceNumber === targetBill.invoiceNumber)) {
-        return { ...r, isFixed: false, uploadedBillImageUri: undefined };
-      }
-      return r;
-    });
-    const result = rebalanceAuditWithActualBills(params, travelDays, updatedReceipts);
-    setReceipts(result.updatedReceipts);
-    setTravelDays(result.updatedTravelDays);
-    showToast('Un-anchored bill. Month dynamically rebalanced.', 'info');
+    const updatedReceipts = receipts.filter(
+      (r) => !(r.id === billId || (targetBill && r.isFixed && r.invoiceNumber === targetBill.invoiceNumber))
+    );
+    setReceipts(updatedReceipts);
+    setTravelDays(applyRealBillsToDays(travelDays, updatedReceipts));
+    showToast(`Removed bill ${targetBill?.invoiceNumber || ''} from the claim.`, 'info');
   };
 
   // Handle Month & Year selection for compiling travel log & invoices
@@ -1275,7 +1278,7 @@ export default function App() {
   const handleRandomizeKms = () => {
     const randomized = randomizeMonthlyTravelKms(travelDays, receipts, params);
     setTravelDays(randomized);
-    const newSummary = computeAuditMetrics(randomized, receipts, params);
+    const newSummary = computeAuditMetrics(randomized, claimableReceipts(receipts), params);
     showToast(
       `Randomized daily kilometers across ${newSummary.totalDays} active days! Total: ${newSummary.totalKms} km (${newSummary.mileageKmL.toFixed(2)} km/L).`,
       'success'

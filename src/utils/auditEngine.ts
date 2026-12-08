@@ -279,11 +279,7 @@ export function computeAuditMetrics(
 
   let closingCarryoverLitres = 0;
   if (receipts.length > 0) {
-    const chronoReceipts = [...receipts].sort((a, b) => {
-      const da = parseInt(a.date.split('/')[0] || a.dateDisplay?.split('-')[0] || '1', 10);
-      const db = parseInt(b.date.split('/')[0] || b.dateDisplay?.split('-')[0] || '1', 10);
-      return da - db;
-    });
+    const chronoReceipts = [...receipts].sort((a, b) => receiptDateKey(a.date) - receiptDateKey(b.date));
     const lastBill = chronoReceipts[chronoReceipts.length - 1];
     const lastBillDayNum = parseInt(
       lastBill.date.split('/')[0] || lastBill.dateDisplay?.split('-')[0] || '1',
@@ -417,84 +413,114 @@ export function computeAuditMetrics(
   };
 }
 
-export function generateMarkdownTable(days: TravelDayRow[], receipts: FuelReceipt[]): string {
-  const activeDays = days.filter((d) => !d.disabled);
-  const totalKms = activeDays.reduce((acc, d) => acc + (d.kms || 0), 0);
-  const totalAmount = receipts.reduce((acc, r) => acc + r.amount, 0);
+const CLAIM_HEADERS = [
+  'Date',
+  'Purpose of travel',
+  'Total kms travelled',
+  'Fuel bill date',
+  'Fuel Bill number',
+  'Amount claimed as fuel reimbursement',
+];
 
-  const header = `| Date | Purpose of travel | Total kms travelled | Fuel bill date | Fuel Bill number | Amount claimed as fuel reimbursement |`;
-  const divider = `| :--- | :--- | :--- | :--- | :--- | :--- |`;
+const MONTH_ABBR = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-  const rows = days.map((d) => {
-    const bDate = d.billDate || '';
-    const bNum = d.billNumber || '';
-    const bAmt = d.billAmount !== undefined ? d.billAmount.toFixed(2) : '';
-    const kmsDisplay = d.disabled ? '0 (Off)' : d.kms.toString();
-    const purposeDisplay = d.disabled ? `${d.purpose} (Off / Non-Travel)` : d.purpose;
-    return `| ${d.date} | ${purposeDisplay} | ${kmsDisplay} | ${bDate} | ${bNum} | ${bAmt} |`;
-  });
-
-  const totalRow = `| Total of the Month | | ${totalKms} | | | ${totalAmount.toFixed(2)} |`;
-
-  return [header, divider, ...rows, totalRow].join('\n');
+/** "DD/MM/YYYY" -> sortable number YYYYMMDD (0 if unparseable). */
+export function receiptDateKey(date: string): number {
+  const m = (date || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (!m) return 0;
+  const y = m[3].length === 2 ? 2000 + parseInt(m[3], 10) : parseInt(m[3], 10);
+  return y * 10000 + parseInt(m[2], 10) * 100 + parseInt(m[1], 10);
 }
 
-export function generateTsvForClipboard(days: TravelDayRow[], receipts: FuelReceipt[]): string {
-  const activeDays = days.filter((d) => !d.disabled);
-  const totalKms = activeDays.reduce((acc, d) => acc + (d.kms || 0), 0);
-  const totalAmount = receipts.reduce((acc, r) => acc + r.amount, 0);
+/** "DD/MM/YYYY" -> "DD-Mon" (the travel-day key). */
+function receiptDayLabel(date: string): string {
+  const m = (date || '').match(/^(\d{1,2})\/(\d{1,2})\//);
+  if (!m) return '';
+  return `${m[1].padStart(2, '0')}-${MONTH_ABBR[parseInt(m[2], 10) - 1] || ''}`;
+}
 
-  const header = [
-    'Date',
-    'Purpose of travel',
-    'Total kms travelled',
-    'Fuel bill date',
-    'Fuel Bill number',
-    'Amount claimed as fuel reimbursement',
-  ].join('\t');
+/** Only bills uploaded/entered from real slips go into a claim. */
+export function claimableReceipts(receipts: FuelReceipt[]): FuelReceipt[] {
+  return receipts
+    .filter((r) => r.isFixed && r.amount > 0 && r.invoiceNumber)
+    .sort((a, b) => receiptDateKey(a.date) - receiptDateKey(b.date));
+}
 
-  const rows = days.map((d) =>
-    [
+/**
+ * Claim sheet rows. Bill columns come from the real receipts themselves (matched to travel
+ * days by date), so the total always equals the sum of the rows. Several bills on one day
+ * are listed together; bills dated outside the listed days get their own rows.
+ */
+export function buildClaimRows(days: TravelDayRow[], receipts: FuelReceipt[]) {
+  const bills = claimableReceipts(receipts);
+  const byDay = new Map<string, FuelReceipt[]>();
+  bills.forEach((r) => {
+    const k = receiptDayLabel(r.date);
+    byDay.set(k, [...(byDay.get(k) || []), r]);
+  });
+  const used = new Set<string>();
+  const rows: (string | number)[][] = days.map((d) => {
+    const dayBills = byDay.get(d.date) || [];
+    dayBills.forEach((r) => used.add(r.id));
+    return [
       d.date,
       d.disabled ? `${d.purpose} (Off / Non-Travel)` : d.purpose,
       d.disabled ? 0 : d.kms,
-      d.billDate || '',
-      d.billNumber || '',
-      d.billAmount !== undefined ? d.billAmount.toFixed(2) : '',
-    ].join('\t')
-  );
+      dayBills.map((r) => r.date).join(' / '),
+      dayBills.map((r) => r.invoiceNumber).join(' / '),
+      dayBills.length ? dayBills.reduce((a, r) => a + r.amount, 0).toFixed(2) : '',
+    ];
+  });
+  bills
+    .filter((r) => !used.has(r.id))
+    .forEach((r) => rows.push([receiptDayLabel(r.date) || r.date, '', 0, r.date, r.invoiceNumber, r.amount.toFixed(2)]));
+  const totalKms = days.filter((d) => !d.disabled).reduce((acc, d) => acc + (d.kms || 0), 0);
+  const totalAmount = bills.reduce((acc, r) => acc + r.amount, 0);
+  const total: (string | number)[] = ['Total of the Month', '', totalKms, '', '', totalAmount.toFixed(2)];
+  return { headers: CLAIM_HEADERS, rows, total };
+}
 
-  const totalRow = ['Total of the Month', '', totalKms, '', '', totalAmount.toFixed(2)].join('\t');
+/**
+ * Sets each travel day's bill columns from the real bills dated that day (and clears days
+ * without one), so the on-screen log matches the exported claim sheet.
+ */
+export function applyRealBillsToDays(days: TravelDayRow[], receipts: FuelReceipt[]): TravelDayRow[] {
+  const bills = claimableReceipts(receipts);
+  return days.map((d) => {
+    const dayBills = bills.filter((r) => receiptDayLabel(r.date) === d.date);
+    if (dayBills.length === 0) {
+      return { ...d, billDate: undefined, billNumber: undefined, billAmount: undefined, receiptId: undefined };
+    }
+    return {
+      ...d,
+      billDate: dayBills.map((r) => r.dateDisplay || r.date).join(' / '),
+      billNumber: dayBills.map((r) => r.invoiceNumber).join(' / '),
+      billAmount: Number(dayBills.reduce((a, r) => a + r.amount, 0).toFixed(2)),
+      receiptId: dayBills[0].id,
+    };
+  });
+}
 
-  return [header, ...rows, totalRow].join('\n');
+const csvCell = (v: string | number) => {
+  const s = String(v ?? '');
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+export function generateMarkdownTable(days: TravelDayRow[], receipts: FuelReceipt[]): string {
+  const { headers, rows, total } = buildClaimRows(days, receipts);
+  const md = (r: (string | number)[]) => `| ${r.map((c) => String(c).replace(/\|/g, '\\|')).join(' | ')} |`;
+  return [md(headers), `| ${headers.map(() => ':---').join(' | ')} |`, ...rows.map(md), md(total)].join('\n');
+}
+
+export function generateTsvForClipboard(days: TravelDayRow[], receipts: FuelReceipt[]): string {
+  const { headers, rows, total } = buildClaimRows(days, receipts);
+  const tsv = (r: (string | number)[]) => r.map((c) => String(c).replace(/[\t\n]/g, ' ')).join('\t');
+  return [tsv(headers), ...rows.map(tsv), tsv(total)].join('\n');
 }
 
 export function generateCsvData(days: TravelDayRow[], receipts: FuelReceipt[]): string {
-  const activeDays = days.filter((d) => !d.disabled);
-  const totalKms = activeDays.reduce((acc, d) => acc + (d.kms || 0), 0);
-  const totalAmount = receipts.reduce((acc, r) => acc + r.amount, 0);
-
-  const rows: (string | number)[][] = [
-    [
-      'Date',
-      'Purpose of travel',
-      'Total kms travelled',
-      'Fuel bill date',
-      'Fuel Bill number',
-      'Amount claimed as fuel reimbursement',
-    ],
-    ...days.map((d) => [
-      d.date,
-      `"${(d.disabled ? `${d.purpose} (Off / Non-Travel)` : d.purpose).replace(/"/g, '""')}"`,
-      d.disabled ? 0 : d.kms,
-      d.billDate || '',
-      d.billNumber || '',
-      d.billAmount !== undefined ? d.billAmount.toFixed(2) : '',
-    ]),
-    ['Total of the Month', '', totalKms, '', '', totalAmount.toFixed(2)],
-  ];
-
-  return rows.map((r) => r.join(',')).join('\n');
+  const { headers, rows, total } = buildClaimRows(days, receipts);
+  return [headers, ...rows, total].map((r) => r.map(csvCell).join(',')).join('\n');
 }
 
 /**
@@ -1531,100 +1557,25 @@ export function generateStandaloneHtml(
   receipts: FuelReceipt[],
   params: AuditParameters
 ): string {
-  const csvContentArray = [
-    ['Date', 'Purpose of travel', 'Total kms travelled', 'Fuel bill date', 'Fuel Bill number', 'Amount claimed as fuel reimbursement'],
-    ...days.map((d) => [
-      d.date,
-      d.purpose,
-      d.kms.toString(),
-      d.billDate || '',
-      d.billNumber || '',
-      d.billAmount !== undefined ? d.billAmount.toFixed(2) : '',
-    ]),
-    [
-      'Total of the Month',
-      '',
-      days.reduce((a, b) => a + b.kms, 0).toString(),
-      '',
-      '',
-      receipts.reduce((a, b) => a + b.amount, 0).toFixed(2),
-    ],
-  ];
+  const claimCsv = generateCsvData(days, receipts);
+  const esc = (v: unknown) =>
+    String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
-  const receiptsHtml = receipts
+  // Real bills only, shown as the uploaded scan of the slip (never re-drawn).
+  const receiptsHtml = claimableReceipts(receipts)
     .map((r, idx) => {
-      const bf = formatBrandReceipt(r, idx + 1);
-      const pf = formatPineLabsReceiptFields(r, idx + 1);
-      const isBPCL = r.brand === 'BPCL';
-      const isHPCL = r.brand === 'HPCL';
-
-      if (isBPCL) {
-        return `
-  <!-- Slip ${idx + 1}: BPCL Automation Thermal Slip -->
+      const details = `${esc(r.date)} &bull; ${esc(r.brand)} &bull; ${esc(r.stationName)} &bull; Txn ${esc(r.invoiceNumber)} &bull; &#8377;${r.amount.toFixed(2)}`;
+      return r.uploadedBillImageUri
+        ? `
   <div class="receipt">
-    <div class="receipt-body" style="font-family: 'Courier Prime', 'Lucida Console', monospace;">
-      <div class="brand-header">BHARAT PETROLEUM CORPORATION LTD.</div>
-      <div class="station-sub">${bf.outletName}</div>
-      <div class="station-sub">${bf.outletAddress}</div>
-      <div class="dashed-divider">--------------------------------</div>
-      ${bf.metaRows.map((m) => `<div class="pos-row"><span class="lbl">${m.label}</span><span class="val">${m.value}</span></div>`).join('\n      ')}
-      ${bf.pumpRows.map((p) => `<div class="pos-row"><span class="lbl">${p.label}</span><span class="val">${p.value}</span></div>`).join('\n      ')}
-      <div class="dashed-divider">--------------------------------</div>
-      ${bf.financialRows.map((f) => `<div class="pos-row" style="font-weight: bold;"><span class="lbl">${f.label}</span><span class="val">${f.value}</span></div>`).join('\n      ')}
-      <div class="dashed-divider">--------------------------------</div>
-      ${bf.paymentRows.map((pm) => `<div class="pos-row"><span class="lbl">${pm.label}</span><span class="val">${pm.value}</span></div>`).join('\n      ')}
-      <div class="dashed-divider">--------------------------------</div>
-      <div style="text-align: center; font-size: 10px; margin-top: 6px; line-height: 1.4;">
-        ${bf.footerLines.map((l) => `<div>${l}</div>`).join('')}
-      </div>
-    </div>
-  </div>`;
-      } else if (isHPCL) {
-        return `
-  <!-- Slip ${idx + 1}: HPCL Club HP Automation Slip -->
+    <div style="font-size:11px;margin-bottom:6px;">Bill ${idx + 1}: ${details}</div>
+    <img src="${esc(r.uploadedBillImageUri)}" alt="Scanned fuel slip ${idx + 1}" style="width:100%;height:auto;display:block;" />
+  </div>`
+        : `
   <div class="receipt">
-    <div class="receipt-body" style="font-family: 'Consolas', 'Courier New', monospace;">
-      <div class="brand-header">HINDUSTAN PETROLEUM CORP. LTD.</div>
-      <div class="station-sub" style="font-size: 11px;">CLUB HP - DELIVERING HAPPINESS</div>
-      <div class="station-sub">${bf.outletName}</div>
-      <div class="double-divider">================================</div>
-      ${bf.metaRows.map((m) => `<div class="pos-row"><span class="lbl">${m.label}</span><span class="val">${m.value}</span></div>`).join('\n      ')}
-      ${bf.pumpRows.map((p) => `<div class="pos-row"><span class="lbl">${p.label}</span><span class="val">${p.value}</span></div>`).join('\n      ')}
-      <div class="dashed-divider">--------------------------------</div>
-      ${bf.financialRows.map((f) => `<div class="pos-row" style="font-weight: bold;"><span class="lbl">${f.label}</span><span class="val">${f.value}</span></div>`).join('\n      ')}
-      ${bf.inWords ? `<div style="font-size: 9.5px; margin: 4px 0; border-bottom: 1px dashed #444; padding-bottom: 3px;">IN WORDS: ${bf.inWords}</div>` : ''}
-      <div class="dashed-divider">--------------------------------</div>
-      ${bf.paymentRows.map((pm) => `<div class="pos-row"><span class="lbl">${pm.label}</span><span class="val">${pm.value}</span></div>`).join('\n      ')}
-      <div class="double-divider">================================</div>
-      <div style="text-align: center; font-size: 10px; margin-top: 6px; line-height: 1.4;">
-        ${bf.footerLines.map((l) => `<div>${l}</div>`).join('')}
-      </div>
-    </div>
+    <div style="font-size:11px;">Bill ${idx + 1}: ${details}</div>
+    <div style="font-size:10px;color:#a00;margin-top:4px;">Entered manually, no scan attached.</div>
   </div>`;
-      } else {
-        return `
-  <!-- Slip ${idx + 1}: ${r.brand} Pine Labs POS Thermal Format -->
-  <div class="receipt">
-    <div class="margin-tag">${pf.versionTag}</div>
-    <div class="receipt-body">
-      <div class="brand-header">${r.brand === 'IOCL' ? 'INDIAN OIL RETAIL OUTLET' : r.brand}</div>
-      <div class="station-sub">${r.stationName}</div>
-      <div class="pos-row"><span class="lbl">Date:</span><span class="val">${pf.dateHyphen}</span></div>
-      <div class="pos-row"><span class="lbl">Time:</span><span class="val">${pf.timeWithSec}</span></div>
-      <div class="pos-row"><span class="lbl">BayNo:</span><span class="val">${pf.bayNo}</span></div>
-      <div class="pos-row"><span class="lbl">NozzleNo:</span><span class="val">${pf.nozzleNo}</span></div>
-      <div class="pos-row"><span class="lbl">Product:</span><span class="val">${pf.productCode}</span></div>
-      <div class="pos-row"><span class="lbl">PayMode:</span><span class="val">${pf.payMode}</span></div>
-      <div class="pos-row"><span class="lbl">Txn Id:</span><span class="val">${pf.txnId}</span></div>
-      <div class="pos-row"><span class="lbl">Attendant:</span><span class="val">${pf.attendantId}</span></div>
-      <div class="pos-row"><span class="lbl">TxSt:</span><span class="val">${pf.txSt}</span></div>
-      <div class="pos-row"><span class="lbl">TxEnd:</span><span class="val">${pf.txEnd}</span></div>
-      <div class="pos-row"><span class="lbl">Rate/Ltr.:</span><span class="val">${pf.rateStr}</span></div>
-      <div class="pos-row"><span class="lbl">Volume(Ltr.):</span><span class="val">${pf.volStr}</span></div>
-      <div class="pos-row"><span class="lbl">Amount(Rs.):</span><span class="val">${pf.amtStr}</span></div>
-    </div>
-  </div>`;
-      }
     })
     .join('\n');
 
@@ -1754,11 +1705,10 @@ ${receiptsHtml}
 </div>
 <script>
 function downloadCSV() {
-  const csvData = ${JSON.stringify(csvContentArray, null, 2)};
-  let csvContent = "data:text/csv;charset=utf-8," + csvData.map(e => e.join(",")).join("\\n");
-  let encodedUri = encodeURI(csvContent);
+  const csvText = ${JSON.stringify(claimCsv).replace(/</g, '\\u003c')};
+  const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
   let link = document.createElement("a");
-  link.setAttribute("href", encodedUri);
+  link.setAttribute("href", URL.createObjectURL(blob));
   link.setAttribute("download", "Fuel_Log_${params.monthYear.replace(/\s+/g, '_')}.csv");
   document.body.appendChild(link);
   link.click();
