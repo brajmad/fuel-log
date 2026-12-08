@@ -11,7 +11,6 @@ import {
   Sparkles,
   Trash2,
   Plus,
-  FileCheck,
   Eye,
   ZoomIn,
   ZoomOut,
@@ -19,6 +18,288 @@ import {
   ChevronRight,
   CheckCircle2,
 } from 'lucide-react';
+
+interface DecimalInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'> {
+  value: number;
+  onChange: (val: number) => void;
+  autoDotAfter?: number;
+}
+
+const DecimalInput: React.FC<DecimalInputProps> = ({ value, onChange, autoDotAfter, ...rest }) => {
+  const [text, setText] = useState(value ? String(value) : '');
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(value ? String(value) : '');
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      {...rest}
+      type="text"
+      inputMode="decimal"
+      value={focused ? text : value ? String(value) : ''}
+      onFocus={(e) => {
+        setFocused(true);
+        setText(value ? String(value) : '');
+        rest.onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        const parsed = parseFloat(text.replace(/,/g, ''));
+        onChange(Number.isFinite(parsed) && parsed >= 0 ? parsed : 0);
+        rest.onBlur?.(e);
+      }}
+      onChange={(e) => {
+        const isDeleting = e.target.value.length < text.length;
+        let raw = e.target.value.replace(/[^0-9.,]/g, '');
+        if (autoDotAfter && !isDeleting && !raw.includes('.') && !raw.includes(',')) {
+          if (raw.length === autoDotAfter) {
+            raw = `${raw}.`;
+          } else if (raw.length > autoDotAfter) {
+            raw = `${raw.slice(0, autoDotAfter)}.${raw.slice(autoDotAfter)}`;
+          }
+        }
+        // Collapse accidental double dot (e.g. user pressed "." right after auto-inserted ".")
+        raw = raw.replace(/\.{2,}/g, '.');
+        setText(raw);
+        if (raw === '') {
+          onChange(0);
+          return;
+        }
+        const parsed = parseFloat(raw.replace(/,/g, ''));
+        if (Number.isFinite(parsed) && parsed >= 0) {
+          onChange(parsed);
+        }
+      }}
+    />
+  );
+};
+
+interface SmartTimeInputProps {
+  value: string;
+  onChange: (val: string) => void;
+  className?: string;
+}
+
+const SmartTimeInput: React.FC<SmartTimeInputProps> = ({ value, onChange, className }) => {
+  const [text, setText] = useState(value || '');
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(value || '');
+    }
+  }, [value, focused]);
+
+  const formatDigitsForward = (digits: string, trailingColon: boolean) => {
+    if (digits.length <= 1) return digits;
+    if (digits.length === 2) return `${digits}:`;
+    if (digits.length <= 4) {
+      const base = `${digits.slice(0, 2)}:${digits.slice(2)}`;
+      return digits.length === 4 && trailingColon ? `${base}:` : base;
+    }
+    return `${digits.slice(0, 2)}:${digits.slice(2, 4)}:${digits.slice(4, 6)}`;
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      maxLength={8}
+      placeholder="HH:MM or HH:MM:SS"
+      value={focused ? text : value || ''}
+      onFocus={() => {
+        setFocused(true);
+        setText(value || '');
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const digits = text.replace(/\D/g, '').slice(0, 6);
+        if (!digits) {
+          onChange('');
+          return;
+        }
+        const hh = digits.slice(0, 2).padStart(2, '0');
+        const mm = (digits.slice(2, 4) || '00').padStart(2, '0');
+        const ss = digits.slice(4, 6);
+        const normalized = ss ? `${hh}:${mm}:${ss.padStart(2, '0')}` : `${hh}:${mm}`;
+        setText(normalized);
+        onChange(normalized);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        const isDeleting = raw.length < text.length;
+        if (isDeleting) {
+          const cleaned = raw.replace(/[^0-9:]/g, '').slice(0, 8);
+          setText(cleaned);
+          onChange(cleaned);
+          return;
+        }
+        const digits = raw.replace(/\D/g, '').slice(0, 6);
+        const formatted = formatDigitsForward(digits, raw.endsWith(':'));
+        setText(formatted);
+        onChange(formatted);
+      }}
+      className={className}
+    />
+  );
+};
+
+interface SmartDateInputProps {
+  value: string;
+  defaultMonth: string;
+  defaultYear: string;
+  onChange: (ddmmyyyy: string) => void;
+  bgClassName?: string;
+}
+
+const SmartDateInput: React.FC<SmartDateInputProps> = ({
+  value,
+  defaultMonth,
+  defaultYear,
+  onChange,
+  bgClassName = 'bg-slate-50',
+}) => {
+  const parseParts = (val: string) => {
+    const m = (val || '').match(/^(\d{0,2})\/(\d{0,2})\/(\d{0,4})$/);
+    if (m) return { d: m[1], m: m[2] || defaultMonth, y: m[3] || defaultYear };
+    return { d: '', m: defaultMonth, y: defaultYear };
+  };
+
+  const [parts, setParts] = useState(() => parseParts(value));
+  const monthRef = useRef<HTMLInputElement | null>(null);
+  const yearRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setParts(parseParts(value));
+  }, [value, defaultMonth, defaultYear]);
+
+  const emit = (d: string, m: string, y: string) => {
+    if (!d) {
+      onChange('');
+      return;
+    }
+    const fullY = y.length === 2 ? `20${y}` : y;
+    onChange(`${d}/${m}/${fullY}`);
+  };
+
+  const handleDayChange = (raw: string) => {
+    // Support pasting full DD/MM/YYYY, DD-MM-YY, or 6/8-digit DDMMYY/DDMMYYYY
+    const sepMatch = raw.match(/^(\d{1,2})[\/.\-\s](\d{1,2})(?:[\/.\-\s](\d{2,4}))?$/);
+    if (sepMatch) {
+      const d = sepMatch[1].slice(0, 2);
+      const m = sepMatch[2].padStart(2, '0').slice(0, 2);
+      const y = sepMatch[3] ? (sepMatch[3].length === 2 ? `20${sepMatch[3]}` : sepMatch[3].slice(0, 4)) : parts.y;
+      setParts({ d, m, y });
+      emit(d, m, y);
+      return;
+    }
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length === 6 || digits.length === 8) {
+      const d = digits.slice(0, 2);
+      const m = digits.slice(2, 4);
+      const yRaw = digits.slice(4);
+      const y = yRaw.length === 2 ? `20${yRaw}` : yRaw.slice(0, 4);
+      setParts({ d, m, y });
+      emit(d, m, y);
+      return;
+    }
+    const d = digits.slice(0, 2);
+    setParts((prev) => {
+      const next = { ...prev, d };
+      emit(next.d, next.m, next.y);
+      return next;
+    });
+  };
+
+  return (
+    <div
+      className={`w-full ${bgClassName} border border-slate-300 rounded-lg px-2.5 py-2 font-mono font-semibold text-slate-900 focus-within:bg-white focus-within:border-blue-500 flex items-center justify-between gap-1`}
+    >
+      <div className="flex items-center gap-0.5">
+        <input
+          type="text"
+          inputMode="numeric"
+          aria-label="Day"
+          placeholder="DD"
+          value={parts.d}
+          onChange={(e) => handleDayChange(e.target.value)}
+          onBlur={() => {
+            if (parts.d.length === 1) {
+              const padded = parts.d.padStart(2, '0');
+              setParts((prev) => ({ ...prev, d: padded }));
+              emit(padded, parts.m, parts.y);
+            }
+          }}
+          className="w-7 text-center bg-transparent outline-none text-slate-900 placeholder:text-slate-400"
+        />
+        <span className="text-slate-400 select-none">/</span>
+        <input
+          ref={monthRef}
+          type="text"
+          inputMode="numeric"
+          aria-label="Month"
+          tabIndex={-1}
+          maxLength={2}
+          value={parts.m}
+          onChange={(e) => {
+            const m = e.target.value.replace(/\D/g, '').slice(0, 2);
+            setParts((prev) => {
+              const next = { ...prev, m };
+              emit(next.d, next.m, next.y);
+              return next;
+            });
+          }}
+          onBlur={() => {
+            if (parts.m.length === 1) {
+              const padded = parts.m.padStart(2, '0');
+              setParts((prev) => ({ ...prev, m: padded }));
+              emit(parts.d, padded, parts.y);
+            }
+          }}
+          className="w-7 text-center bg-transparent outline-none text-slate-600 focus:text-slate-900"
+          title="Pre-filled from target month (click to change)"
+        />
+        <span className="text-slate-400 select-none">/</span>
+        <input
+          ref={yearRef}
+          type="text"
+          inputMode="numeric"
+          aria-label="Year"
+          tabIndex={-1}
+          maxLength={4}
+          value={parts.y}
+          onChange={(e) => {
+            const y = e.target.value.replace(/\D/g, '').slice(0, 4);
+            setParts((prev) => {
+              const next = { ...prev, y };
+              emit(next.d, next.m, next.y);
+              return next;
+            });
+          }}
+          className="w-11 text-center bg-transparent outline-none text-slate-600 focus:text-slate-900"
+          title="Pre-filled from target year (click to change)"
+        />
+      </div>
+
+      <input
+        type="date"
+        tabIndex={-1}
+        value={toIsoDate(value)}
+        onChange={(e) => {
+          if (e.target.value) {
+            onChange(fromIsoDate(e.target.value));
+          }
+        }}
+        className="w-5 h-5 opacity-50 hover:opacity-100 cursor-pointer p-0 shrink-0"
+        title="Pick date from calendar"
+      />
+    </div>
+  );
+};
 
 export interface StagedBill {
   id: string;
@@ -571,7 +852,10 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
   };
 
   const activeBill = stagedBills[activeTabIndex] || stagedBills[0];
-  const verifiedCount = stagedBills.filter((b) => b.isVerified).length;
+  const isNativePdfView = Boolean(
+    activeBill && activeBill.isPdf && !activeBill.renderedPngUri && !(activeBill.pagePngUris && activeBill.pagePngUris.length > 0)
+  );
+  const totalStagedAmount = stagedBills.reduce((acc, b) => acc + (b.amount || 0), 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/65 backdrop-blur-xs overflow-y-auto">
@@ -581,17 +865,17 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
         }`}
       >
         {/* Modal Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shadow-xs">
               <Lock className="w-4 h-4" />
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Bulk Upload &amp; Tally Actual Fuel Bills ({monthInfo.monthYear})
+                Add Fuel Bills ({monthInfo.monthYear})
               </h3>
               <p className="text-[11px] text-slate-500">
-                Select one or multiple PDF/image bills. Inspect each PDF&apos;s rendered PNG preview in tabs to tally &amp; confirm values.
+                Upload PDFs or images to view side-by-side and enter slip details, or add a manual entry.
               </p>
             </div>
           </div>
@@ -605,28 +889,26 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
 
         {/* Existing Anchored Bills in This Month */}
         {existingFixedBills.length > 0 && (
-          <div className="px-6 py-2.5 bg-amber-50 border-b border-amber-200 text-amber-900 text-xs">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 font-semibold text-amber-950">
-                <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                <span>{existingFixedBills.length} Active Anchor Bill(s) Locked in {monthInfo.monthYear}:</span>
-              </div>
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
+          <div className="px-5 py-2 bg-amber-50/80 border-b border-amber-200 text-amber-900 text-xs flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 font-semibold text-amber-950 shrink-0">
+              <Lock className="w-3 h-3 text-amber-700" />
+              Saved ({existingFixedBills.length}):
+            </span>
+            <div className="flex flex-wrap gap-1.5">
               {existingFixedBills.map((b) => (
                 <span
                   key={b.id}
-                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-100/90 border border-amber-300 text-[11px] font-mono text-amber-900"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-[11px] font-mono text-amber-900"
                 >
                   <span>
-                    {b.dateDisplay || b.date} • {b.brand} (₹{b.amount.toFixed(2)})
+                    {b.dateDisplay || b.date} • {b.brand} • ₹{b.amount.toFixed(2)}
                   </span>
                   {onRemoveFixedBill && (
                     <button
                       type="button"
                       onClick={() => onRemoveFixedBill(b.id)}
-                      title="Remove anchor lock"
-                      className="text-amber-700 hover:text-red-700 font-bold ml-1 cursor-pointer"
+                      title="Remove bill"
+                      className="text-amber-700 hover:text-red-700 font-bold ml-0.5 cursor-pointer"
                     >
                       ×
                     </button>
@@ -637,38 +919,76 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSaveAll} className="p-5 sm:p-6 space-y-4 max-h-[85vh] overflow-y-auto text-xs">
-          {/* Multi-File Upload Dropzone with Bulk Selection */}
-          <div
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={handleDropFiles}
-            className="p-3.5 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50/70 transition-all"
-          >
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <Upload className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2 justify-center sm:justify-start">
-                    <span className="font-bold text-slate-800 text-[13px]">
-                      Select or Drop Multiple Bills (Bulk PDFs / PNGs)
+        <form onSubmit={handleSaveAll} className="p-4 sm:p-5 space-y-3.5 max-h-[85vh] overflow-y-auto text-xs">
+          {/* Upload Bar: full dropzone when empty, slim toolbar once bills are loaded */}
+          {stagedBills.length === 0 ? (
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={handleDropFiles}
+              className="p-4 rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50/70 transition-all"
+            >
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Upload className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-slate-800 text-[13px] block">
+                      Drop fuel slip PDFs or images here
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 text-[10px] font-semibold flex items-center gap-1">
-                      <Sparkles className="w-2.5 h-2.5" />
-                      PDF-to-PNG Tabbed Tally
+                    <span className="text-[11px] text-slate-600 block">
+                      Slips open immediately side-by-side so you can read and enter fields quickly.
                     </span>
                   </div>
-                  <span className="text-[11px] text-slate-600 block mt-0.5">
-                    Select 2 or more fuel bills at once. Slips open <strong>instantly</strong> side-by-side so you can read &amp; enter fields manually (or run optional OCR).
-                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <label
+                    className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300"
+                    title="Off by default for instant preview without waiting on server OCR"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoOcr}
+                      onChange={(e) => setAutoOcr(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span>Auto-OCR</span>
+                  </label>
+
+                  <label className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg cursor-pointer font-semibold shadow-xs transition-colors shrink-0 text-xs">
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Select Files</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*,application/pdf,.pdf"
+                      onChange={handleFileInputChange}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
               </div>
+            </div>
+          ) : (
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={handleDropFiles}
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50"
+            >
+              <div className="flex items-center gap-2 text-[11px] text-slate-600">
+                <span className="font-semibold text-slate-800">{stagedBills.length} slip(s)</span>
+                <span>•</span>
+                <span>
+                  Total:{' '}
+                  <strong className="text-emerald-700 font-mono">₹{totalStagedAmount.toFixed(2)}</strong>
+                </span>
+              </div>
 
-              <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2">
                 <label
-                  className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300"
-                  title="Off by default for instant PDF/image preview without waiting on server OCR"
+                  className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none px-2 py-1 rounded-md bg-white border border-slate-200 hover:border-slate-300"
+                  title="Off by default for instant preview without waiting on server OCR"
                 >
                   <input
                     type="checkbox"
@@ -676,12 +996,12 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     onChange={(e) => setAutoOcr(e.target.checked)}
                     className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                   />
-                  <span>Auto-OCR on upload</span>
+                  <span>Auto-OCR</span>
                 </label>
 
-                <label className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg cursor-pointer font-semibold shadow-xs transition-colors shrink-0 text-xs">
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{stagedBills.length > 0 ? 'Add More Bills' : 'Select Bills (PDFs / Images)'}</span>
+                <label className="flex items-center gap-1 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg cursor-pointer font-semibold shadow-2xs transition-colors text-[11px]">
+                  <Plus className="w-3 h-3" />
+                  <span>Add More</span>
                   <input
                     type="file"
                     multiple
@@ -692,181 +1012,147 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                 </label>
               </div>
             </div>
-          </div>
+          )}
 
-          {/* TABBED PDF PNG PREVIEW & TALLY WORKSPACE */}
+          {/* TABBED SLIP PREVIEW & ENTRY WORKSPACE */}
           {stagedBills.length > 0 && activeBill ? (
-            <div className="space-y-4">
-              {/* Top Header & Tab Bar */}
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <FileCheck className="w-4 h-4 text-blue-600" />
-                    <span className="font-bold text-slate-800 text-xs">
-                      Tabbed PDF PNG Previews &amp; Value Tally ({stagedBills.length} Uploaded)
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-mono text-[10.5px] font-semibold">
-                      {verifiedCount}/{stagedBills.length} Verified
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-3">
-                    {verifiedCount < stagedBills.length && (
-                      <button
-                        type="button"
-                        onClick={handleVerifyAllBills}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Verify &amp; Confirm All ({stagedBills.length})</span>
-                      </button>
-                    )}
-                    <span className="text-[11px] text-slate-500">
-                      Total Claimed:{' '}
-                      <strong className="text-emerald-700 font-mono">
-                        ₹{stagedBills.reduce((acc, b) => acc + (b.amount || 0), 0).toFixed(2)}
-                      </strong>
-                    </span>
-                  </div>
-                </div>
-
-                {/* Interactive Tabs for Each Uploaded PDF / PNG */}
-                <div
-                  role="tablist"
-                  aria-label="Uploaded PDF PNG Preview Tabs"
-                  className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200"
-                >
-                  {stagedBills.map((tabBill, idx) => {
-                    const isActive = idx === activeTabIndex;
-                    return (
-                      <button
-                        key={tabBill.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        data-testid={`pdf-preview-tab-${idx}`}
-                        onClick={() => {
-                          setActiveTabIndex(idx);
-                          setActivePageIndex(0);
-                          if (previewScrollRef.current) {
-                            previewScrollRef.current.scrollTop = 0;
-                          }
-                        }}
-                        className={`group flex items-center gap-2 px-3.5 py-2 rounded-t-xl border-t border-x text-xs font-semibold transition-all cursor-pointer shrink-0 ${
-                          isActive
-                            ? 'bg-white border-slate-300 text-blue-700 shadow-2xs -mb-px z-10'
-                            : 'bg-slate-100/80 border-transparent text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+            <div className="space-y-3">
+              {/* Interactive Tabs for Each Uploaded Slip */}
+              <div
+                role="tablist"
+                aria-label="Uploaded Slip Tabs"
+                className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200"
+              >
+                {stagedBills.map((tabBill, idx) => {
+                  const isActive = idx === activeTabIndex;
+                  const isReady = billProblems(tabBill).length === 0;
+                  return (
+                    <button
+                      key={tabBill.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`pdf-preview-tab-${idx}`}
+                      onClick={() => {
+                        setActiveTabIndex(idx);
+                        setActivePageIndex(0);
+                        if (previewScrollRef.current) {
+                          previewScrollRef.current.scrollTop = 0;
+                        }
+                      }}
+                      className={`group flex items-center gap-2 px-3 py-1.5 rounded-t-xl border-t border-x text-xs font-semibold transition-all cursor-pointer shrink-0 ${
+                        isActive
+                          ? 'bg-white border-slate-300 text-blue-700 shadow-2xs -mb-px z-10'
+                          : 'bg-slate-100/80 border-transparent text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+                      }`}
+                    >
+                      <span
+                        className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
+                          isActive ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'
                         }`}
                       >
-                        <span
-                          className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold ${
-                            isActive ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'
-                          }`}
-                        >
-                          PDF #{idx + 1}
-                        </span>
-                        <span className="font-mono truncate max-w-[110px]">
-                          {tabBill.date || tabBill.fileName}
-                        </span>
-                        {tabBill.brand && (
-                          <>
-                            <span>•</span>
-                            <span>{tabBill.brand}</span>
-                          </>
-                        )}
-                        <span className="font-mono text-emerald-700">₹{tabBill.amount.toFixed(2)}</span>
-                        {tabBill.isVerified ? (
-                          <span
-                            className="w-4 h-4 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center"
-                            title="Values Tallied & Confirmed"
-                          >
-                            <Check className="w-3 h-3" />
-                          </span>
-                        ) : (
-                          <span
-                            className="w-2 h-2 rounded-full bg-amber-400"
-                            title="Click tab to tally & confirm values"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+                        #{idx + 1}
+                      </span>
+                      <span className="font-mono truncate max-w-[120px]">
+                        {tabBill.date || tabBill.fileName}
+                      </span>
+                      {tabBill.brand && (
+                        <span className="text-slate-500 font-medium">{tabBill.brand}</span>
+                      )}
+                      <span className="font-mono text-emerald-700">₹{tabBill.amount.toFixed(2)}</span>
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          isReady || tabBill.isVerified ? 'bg-emerald-500' : 'bg-amber-400'
+                        }`}
+                        title={isReady ? 'Required fields filled' : 'Missing required fields'}
+                      />
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Active Tab Split-Pane Content: Left = Scrollable PDF PNG Preview | Right = Value Tally Form */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 bg-slate-50/90 p-4 rounded-xl border border-slate-200">
-                {/* LEFT PANE (5 COLS): FULL SCROLLABLE PDF/IMAGE VISUAL PREVIEW */}
+              {/* Active Tab Split-Pane Content */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* LEFT PANE (5 COLS): SLIP PREVIEW */}
                 <div className="lg:col-span-5 flex flex-col bg-slate-900 rounded-xl overflow-hidden border border-slate-800 shadow-inner">
                   {/* Preview Toolbar */}
-                  <div className="px-3 py-2 bg-slate-800 border-b border-slate-700 flex flex-wrap items-center justify-between gap-1.5 text-slate-200 text-[11px]">
-                    <div className="flex items-center gap-1.5 truncate max-w-[170px]">
+                  <div className="px-3 py-2 bg-slate-800 border-b border-slate-700 flex items-center justify-between gap-2 text-slate-200 text-[11px]">
+                    <div className="flex items-center gap-1.5 truncate min-w-0">
                       <Eye className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                      <span className="font-semibold truncate" title={activeBill.fileName}>
+                      <span className="font-medium truncate" title={activeBill.fileName}>
                         {activeBill.fileName}
                       </span>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewMode('png')}
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                          previewMode === 'png'
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                        }`}
-                      >
-                        {activeBill.isPdf && !activeBill.renderedPngUri ? 'PDF Slip' : 'PNG Image'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewMode('text')}
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                          previewMode === 'text'
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
-                        }`}
-                      >
-                        OCR Text
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewZoom((z) => Math.max(60, z - 20))}
-                        className="p-1 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
-                        title="Zoom Out"
-                      >
-                        <ZoomOut className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewZoom(100)}
-                        className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] font-mono text-slate-200 cursor-pointer"
-                        title="Reset Zoom to Fit Width"
-                      >
-                        {previewZoom}%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewZoom((z) => Math.min(200, z + 20))}
-                        className="p-1 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
-                        title="Zoom In"
-                      >
-                        <ZoomIn className="w-3.5 h-3.5" />
-                      </button>
+                      {(activeBill.extractedText || previewMode === 'text') && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMode('png')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                              previewMode === 'png'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                            }`}
+                          >
+                            Slip
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMode('text')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                              previewMode === 'text'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+                            }`}
+                          >
+                            OCR Text
+                          </button>
+                        </>
+                      )}
+                      {!isNativePdfView && previewMode !== 'text' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewZoom((z) => Math.max(60, z - 20))}
+                            className="p-1 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            title="Zoom Out"
+                          >
+                            <ZoomOut className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewZoom(100)}
+                            className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] font-mono text-slate-200 cursor-pointer"
+                            title="Reset Zoom"
+                          >
+                            {previewZoom}%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewZoom((z) => Math.min(200, z + 20))}
+                            className="p-1 rounded hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            title="Zoom In"
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
 
-                  {/* Full Vertical & Horizontal Scrollable PNG Image Viewport (No items-center clipping!) */}
+                  {/* Viewport */}
                   <div
                     ref={previewScrollRef}
                     data-testid="pdf-preview-scroll-container"
-                    className="relative w-full h-[520px] max-h-[65vh] overflow-y-auto overflow-x-auto p-3 bg-slate-950/90 scroll-smooth"
+                    className={`relative w-full h-[540px] max-h-[66vh] overflow-y-auto overflow-x-auto bg-slate-950/90 scroll-smooth ${
+                      isNativePdfView && previewMode !== 'text' ? 'p-0' : 'p-3'
+                    }`}
                   >
                     {previewMode === 'text' ? (
                       <div className="w-full min-h-full p-3 font-mono text-[11px] text-emerald-300 bg-slate-950 whitespace-pre-wrap leading-relaxed">
-                        {activeBill.extractedText ||
-                          `[Slip: ${activeBill.fileName}]\nBrand: ${activeBill.brand}\nDate: ${activeBill.date} ${activeBill.time}\nInvoice/Txn Id: ${activeBill.invoiceNumber}\nRate: ₹${activeBill.ratePerLitre}/L\nVolume: ${activeBill.volumeLitres} L\nTotal Amount: ₹${activeBill.amount.toFixed(2)}`}
+                        {activeBill.extractedText}
                       </div>
                     ) : activeBill.pagePngUris?.length || activeBill.renderedPngUri ? (
                       <div className="flex flex-col items-center gap-4 min-h-full pb-4">
@@ -898,7 +1184,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                         data-testid="active-pdf-native-preview"
                         src={activeBill.pdfObjectUrl || activeBill.previewUri}
                         title={`PDF Preview for ${activeBill.fileName}`}
-                        className="w-full h-full min-h-[480px] rounded bg-white border border-slate-700"
+                        className="w-full h-full bg-white border-0"
                       />
                     ) : activeBill.previewUri ? (
                       <img
@@ -915,45 +1201,38 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                     )}
                   </div>
 
-                  {/* Scroll Controls & PDF Tab Switcher Footer */}
-                  <div className="px-3 py-2 bg-slate-800 border-t border-slate-700 flex items-center justify-between text-[10.5px] text-slate-300">
-                    <div className="flex items-center gap-2">
-                      <span>
-                        {activeBill.pagePngUris && activeBill.pagePngUris.length > 1
-                          ? `${activeBill.pagePngUris.length} Pages (Scroll ↕)`
-                          : 'Scroll ↕ to view full bill'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (previewScrollRef.current) {
-                            previewScrollRef.current.scrollTo({
+                  {/* Preview Footer */}
+                  <div className="px-3 py-1.5 bg-slate-800 border-t border-slate-700 flex items-center justify-between text-[10.5px] text-slate-300">
+                    {!isNativePdfView && previewMode !== 'text' ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            previewScrollRef.current?.scrollTo({
                               top: previewScrollRef.current.scrollHeight,
                               behavior: 'smooth',
-                            });
+                            })
                           }
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-blue-300 cursor-pointer"
-                        title="Scroll to bottom of receipt to see Rate, Volume & Amount"
-                      >
-                        ↓ Bottom
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (previewScrollRef.current) {
-                            previewScrollRef.current.scrollTo({
-                              top: 0,
-                              behavior: 'smooth',
-                            });
+                          className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-blue-300 cursor-pointer"
+                        >
+                          ↓ Bottom
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            previewScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
                           }
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-blue-300 cursor-pointer"
-                        title="Scroll to top of receipt to see Date & Time"
-                      >
-                        ↑ Top
-                      </button>
-                    </div>
+                          className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-[10px] text-blue-300 cursor-pointer"
+                        >
+                          ↑ Top
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-slate-400 text-[10px]">
+                        Slip {activeTabIndex + 1} of {stagedBills.length}
+                      </span>
+                    )}
+
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -966,7 +1245,7 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                         className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-40 cursor-pointer flex items-center gap-0.5"
                       >
                         <ChevronLeft className="w-3 h-3" />
-                        <span>Prev PDF</span>
+                        <span>Prev</span>
                       </button>
                       <button
                         type="button"
@@ -978,89 +1257,77 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                         }}
                         className="px-2 py-0.5 rounded bg-slate-700 hover:bg-slate-600 disabled:opacity-40 cursor-pointer flex items-center gap-0.5"
                       >
-                        <span>Next PDF</span>
+                        <span>Next</span>
                         <ChevronRight className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
                 </div>
 
-                {/* RIGHT PANE (7 COLS): SIDE-BY-SIDE VALUE TALLY & CONFIRMATION */}
-                <div className="lg:col-span-7 flex flex-col justify-between bg-white p-4 rounded-xl border border-slate-200 shadow-2xs space-y-3">
-                  <div className="space-y-3">
-                    {/* Bill Header & Verify Action */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded bg-blue-600 text-white font-mono font-bold text-[11px]">
-                            Tab #{activeTabIndex + 1} of {stagedBills.length}
-                          </span>
-                          <h4 className="font-bold text-slate-900 text-xs">
-                            Enter or Tally Values From Slip
-                          </h4>
-                          {activeBill.isExtracting ? (
-                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[10px]">
-                              <span className="animate-pulse">Running OCR...</span>
-                              <button
-                                type="button"
-                                onClick={() => cancelServerOcrForBill(activeBill.id)}
-                                className="underline text-red-600 hover:text-red-800 cursor-pointer font-sans font-semibold"
-                              >
-                                Stop
-                              </button>
-                            </span>
-                          ) : (
+                {/* RIGHT PANE (7 COLS): CLEAN SLIP ENTRY FORM */}
+                <div className="lg:col-span-7 flex flex-col justify-between bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-2xs space-y-4">
+                  <div className="space-y-4">
+                    {/* Bill Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-mono font-bold text-[11px]">
+                          Slip #{activeTabIndex + 1} of {stagedBills.length}
+                        </span>
+                        {activeBill.isExtracting ? (
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-mono text-[10px]">
+                            <span className="animate-pulse">Reading OCR...</span>
                             <button
                               type="button"
-                              disabled={!activeBill.previewUri}
-                              onClick={() =>
-                                runServerOcrForBill({
-                                  id: activeBill.id,
-                                  fileName: activeBill.fileName,
-                                  isPdf: activeBill.isPdf,
-                                  mimeType: activeBill.isPdf ? 'application/pdf' : 'image/jpeg',
-                                  dataUri: activeBill.previewUri,
-                                  fileIdx: activeTabIndex,
-                                  totalFiles: stagedBills.length,
-                                })
-                              }
-                              className="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-[10px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                              title="Optional: try server OCR on this slip"
+                              onClick={() => cancelServerOcrForBill(activeBill.id)}
+                              className="underline text-red-600 hover:text-red-800 cursor-pointer font-sans font-semibold"
                             >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              <span>Run OCR</span>
+                              Stop
                             </button>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Compare each field below with the scrollable PNG preview on the left. Edit any value if needed, then click Confirm.
-                        </p>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={!activeBill.previewUri}
+                            onClick={() =>
+                              runServerOcrForBill({
+                                id: activeBill.id,
+                                fileName: activeBill.fileName,
+                                isPdf: activeBill.isPdf,
+                                mimeType: activeBill.isPdf ? 'application/pdf' : 'image/jpeg',
+                                dataUri: activeBill.previewUri,
+                                fileIdx: activeTabIndex,
+                                totalFiles: stagedBills.length,
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 border border-slate-200 text-[10.5px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                            title="Optional: try server OCR on this slip"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Run OCR</span>
+                          </button>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           data-testid="verify-confirm-tab-btn"
                           onClick={() => handleToggleVerifyBill(activeBill.id)}
-                          className={`px-3 py-1.5 rounded-lg font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-all shadow-2xs ${
+                          className={`px-2.5 py-1 rounded-lg font-semibold text-[11px] flex items-center gap-1 cursor-pointer transition-colors ${
                             activeBill.isVerified
-                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                              : 'bg-amber-100 text-amber-900 border border-amber-300 hover:bg-amber-200'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200/70'
                           }`}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>
-                            {activeBill.isVerified
-                              ? '✓ Values Tallied & Confirmed'
-                              : 'Confirm & Verify This Bill'}
-                          </span>
+                          <span>{activeBill.isVerified ? 'Verified' : 'Mark Verified'}</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => handleRemoveStagedBill(activeBill.id)}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-                          title="Remove this bill"
+                          title="Remove this slip"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1079,20 +1346,20 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       </div>
                     )}
 
-                    {/* Core Tally Grid: Brand, Date, Time, Invoice No */}
+                    {/* Core Fields */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                          1. Petrol Pump Brand (OMC)
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Brand <span className="text-red-500">*</span>
                         </label>
                         <select
                           value={activeBill.brand}
                           onChange={(e) =>
                             updateStagedBillField(activeBill.id, 'brand', e.target.value as BrandType)
                           }
-                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 font-semibold focus:bg-white focus:border-blue-500 outline-none"
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-2 text-slate-900 font-medium focus:bg-white focus:border-blue-500 outline-none"
                         >
-                          <option value="">Select brand on slip</option>
+                          <option value="">Select brand</option>
                           <option value="IOCL">IOCL (Indian Oil)</option>
                           <option value="BPCL">BPCL (Bharat Petroleum)</option>
                           <option value="HPCL">HPCL (Hindustan Petroleum)</option>
@@ -1101,55 +1368,23 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       </div>
 
                       <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label className="text-[10.5px] font-semibold text-slate-600">
-                            2. Exact Bill Date (DD/MM/YYYY)
-                          </label>
-                          {activeBill.isDateExactMatch ? (
-                            <span className="text-[9.5px] text-emerald-700 bg-emerald-100 font-semibold px-1.5 py-0.2 rounded flex items-center gap-0.5">
-                              <Check className="w-2.5 h-2.5 text-emerald-600" />
-                              Date read from slip
-                            </span>
-                          ) : (
-                            <span className="text-[9.5px] text-amber-800 bg-amber-100 font-semibold px-1.5 py-0.2 rounded flex items-center gap-0.5">
-                              <AlertCircle className="w-2.5 h-2.5 text-amber-600" />
-                              Confirm date with slip
-                            </span>
-                          )}
-                        </div>
-                        <div className="relative flex items-center">
-                          <input
-                            type="text"
-                            value={activeBill.date}
-                            onChange={(e) => {
-                              updateStagedBillField(activeBill.id, 'date', e.target.value);
-                              updateStagedBillField(activeBill.id, 'isDateExactMatch', true);
-                            }}
-                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-bold text-slate-900 pr-8 focus:bg-white focus:border-blue-500 outline-none"
-                            placeholder="DD/MM/YYYY"
-                          />
-                          <input
-                            type="date"
-                            value={toIsoDate(activeBill.date)}
-                            onChange={(e) => {
-                              if (e.target.value) {
-                                updateStagedBillField(
-                                  activeBill.id,
-                                  'date',
-                                  fromIsoDate(e.target.value)
-                                );
-                                updateStagedBillField(activeBill.id, 'isDateExactMatch', true);
-                              }
-                            }}
-                            className="absolute right-1.5 w-5 h-5 opacity-50 hover:opacity-100 cursor-pointer p-0"
-                            title="Pick date from calendar"
-                          />
-                        </div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Bill Date (DD/MM/YYYY) <span className="text-red-500">*</span>
+                        </label>
+                        <SmartDateInput
+                          value={activeBill.date}
+                          defaultMonth={defaultMonthStr}
+                          defaultYear={defaultYearStr}
+                          onChange={(nextDate) => {
+                            updateStagedBillField(activeBill.id, 'date', nextDate);
+                            updateStagedBillField(activeBill.id, 'isDateExactMatch', Boolean(nextDate));
+                          }}
+                        />
                       </div>
 
                       <div>
-                        <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                          3. Invoice / Txn Id Number
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Invoice / Txn ID <span className="text-red-500">*</span>
                         </label>
                         <input
                           type="text"
@@ -1157,28 +1392,25 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           onChange={(e) =>
                             updateStagedBillField(activeBill.id, 'invoiceNumber', e.target.value)
                           }
-                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
-                          placeholder="e.g. 6101608900"
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
+                          placeholder="e.g. 6112822106"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                          4. Receipt Time (24-Hr HH:MM)
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Time (HH:MM:SS, optional)
                         </label>
-                        <input
-                          type="text"
+                        <SmartTimeInput
+                          key={`${activeBill.id}-time`}
                           value={activeBill.time}
-                          onChange={(e) =>
-                            updateStagedBillField(activeBill.id, 'time', e.target.value)
-                          }
-                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
-                          placeholder="HH:MM"
+                          onChange={(v) => updateStagedBillField(activeBill.id, 'time', v)}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
                         />
                       </div>
                     </div>
 
-                    {/* Arithmetic Tally Box: Rate x Volume = Total Amount */}
+                    {/* Rate, Volume & Total Amount */}
                     {(() => {
                       const rate = Number(activeBill.ratePerLitre) || 0;
                       const vol = Number(activeBill.volumeLitres) || 0;
@@ -1190,34 +1422,71 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       const isMismatch = hasProduct && amt > 0 && !isMatch;
 
                       return (
-                        <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-2.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[10.5px] font-bold text-blue-900 uppercase tracking-wider">
-                              5. Financial &amp; Volume Tally (Rate × Litres = Total)
-                            </span>
-                            <div className="flex items-center gap-1.5">
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                Rate (₹/L)
+                              </label>
+                              <DecimalInput
+                                key={`${activeBill.id}-rate`}
+                                placeholder="102.17"
+                                value={activeBill.ratePerLitre}
+                                onChange={(v) => updateStagedBillField(activeBill.id, 'ratePerLitre', v)}
+                                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono font-semibold text-slate-900 focus:border-blue-500 outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                Volume (L)
+                              </label>
+                              <DecimalInput
+                                key={`${activeBill.id}-vol`}
+                                autoDotAfter={2}
+                                placeholder="35.66"
+                                value={activeBill.volumeLitres}
+                                onChange={(v) => updateStagedBillField(activeBill.id, 'volumeLitres', v)}
+                                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono font-semibold text-slate-900 focus:border-blue-500 outline-none"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-emerald-800 mb-1">
+                                Total Amount (₹) <span className="text-red-500">*</span>
+                              </label>
+                              <DecimalInput
+                                key={`${activeBill.id}-amt`}
+                                placeholder="3643.38"
+                                value={activeBill.amount}
+                                onChange={(v) => updateStagedBillField(activeBill.id, 'amount', v)}
+                                className="w-full bg-white border-2 border-emerald-400 rounded-lg px-2.5 py-2 font-mono font-bold text-emerald-800 focus:border-emerald-600 outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          {(hasProduct || (calcVol > 0 && vol === 0)) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
                               {hasProduct ? (
                                 <span
-                                  className={`text-[10.5px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                                  className={`font-mono font-medium px-2 py-0.5 rounded ${
                                     isMismatch
-                                      ? 'text-amber-800 bg-amber-100 border-amber-300'
-                                      : 'text-emerald-700 bg-emerald-100/80 border-emerald-200'
+                                      ? 'text-amber-800 bg-amber-100'
+                                      : 'text-emerald-700 bg-emerald-100/80'
                                   }`}
                                 >
                                   {vol.toFixed(2)}L × ₹{rate.toFixed(2)} = ₹{calcAmt.toFixed(2)}
                                   {isMatch ? ' ✓' : isMismatch ? ` (entered: ₹${amt.toFixed(2)})` : ''}
                                 </span>
                               ) : (
-                                <span className="text-[10.5px] font-mono text-slate-500">
-                                  Enter rate, litres &amp; total from slip
-                                </span>
+                                <span />
                               )}
 
                               {hasProduct && (amt === 0 || isMismatch) && (
                                 <button
                                   type="button"
                                   onClick={() => updateStagedBillField(activeBill.id, 'amount', calcAmt)}
-                                  className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold cursor-pointer"
+                                  className="px-2.5 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-semibold cursor-pointer"
                                 >
                                   Use ₹{calcAmt.toFixed(2)}
                                 </button>
@@ -1227,95 +1496,38 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => updateStagedBillField(activeBill.id, 'volumeLitres', calcVol)}
-                                  className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-semibold cursor-pointer"
+                                  className="px-2.5 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-semibold cursor-pointer"
                                 >
                                   Fill {calcVol.toFixed(2)}L
                                 </button>
                               )}
                             </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                            <div>
-                              <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                                Fuel Rate (₹ / Litre)
-                              </label>
-                              <input
-                                type="number"
-                                step="0.01"
-                                placeholder="0.00"
-                                value={activeBill.ratePerLitre || ''}
-                                onChange={(e) =>
-                                  updateStagedBillField(
-                                    activeBill.id,
-                                    'ratePerLitre',
-                                    parseFloat(e.target.value) || 0
-                                  )
-                                }
-                                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-slate-900"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
-                                Volume Dispensed (L)
-                              </label>
-                              <input
-                                type="number"
-                                step="0.01"
-                                placeholder="0.00"
-                                value={activeBill.volumeLitres || ''}
-                                onChange={(e) =>
-                                  updateStagedBillField(
-                                    activeBill.id,
-                                    'volumeLitres',
-                                    parseFloat(e.target.value) || 0
-                                  )
-                                }
-                                className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-slate-900"
-                              />
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-semibold text-emerald-800 mb-0.5">
-                                Total Amount Claimed (₹)
-                              </label>
-                              <input
-                                type="number"
-                                step="0.01"
-                                placeholder="0.00"
-                                value={activeBill.amount || ''}
-                                onChange={(e) => {
-                                  const nextAmt = parseFloat(e.target.value) || 0;
-                                  updateStagedBillField(activeBill.id, 'amount', nextAmt);
-                                }}
-                                className="w-full bg-white border-2 border-emerald-400 rounded-lg px-2.5 py-1.5 font-mono font-bold text-emerald-800"
-                              />
-                            </div>
-                          </div>
+                          )}
                         </div>
                       );
                     })()}
 
-                    {/* Station Name & Vehicle Number */}
+                    {/* Optional Details */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                          6. Petrol Station Name
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Station Name (optional)
                         </label>
                         <input
                           type="text"
+                          list="fuel-log-known-stations"
                           value={activeBill.stationName}
                           onChange={(e) =>
                             updateStagedBillField(activeBill.id, 'stationName', e.target.value)
                           }
-                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
+                          placeholder="e.g. BPCL Sec-Ecotech 1"
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-2 text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[10.5px] font-semibold text-slate-600 mb-1">
-                          7. Vehicle Registration No.
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Vehicle No. (optional)
                         </label>
                         <input
                           type="text"
@@ -1323,13 +1535,14 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                           onChange={(e) =>
                             updateStagedBillField(activeBill.id, 'vehicleNumber', e.target.value)
                           }
-                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900 focus:bg-white focus:border-blue-500 outline-none"
+                          placeholder={params.vehicleNumber || 'e.g. UP16ES9148'}
+                          className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-slate-900 uppercase focus:bg-white focus:border-blue-500 outline-none"
                         />
                       </div>
                     </div>
                   </div>
 
-                  {/* Quick Hidden Date Inputs for Automated E2E Test Compatibility & Direct Sync */}
+                  {/* Quick Hidden Date Inputs for Automated E2E Test Compatibility */}
                   <div className="hidden">
                     {stagedBills.map((sb) => (
                       <input
@@ -1344,85 +1557,22 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       />
                     ))}
                   </div>
-
-                  {/* Summary Tally Strip of All Uploaded PDFs */}
-                  <div className="pt-2.5 border-t border-slate-200">
-                    <div className="text-[10.5px] font-bold text-slate-600 mb-1.5 flex items-center justify-between">
-                      <span>All Uploaded Bills Tally Summary (Click any row to switch tab):</span>
-                      <span className="text-slate-400 font-normal">
-                        Price Sync Target: ₹
-                        {(() => {
-                          const priced = stagedBills.filter((b) => b.ratePerLitre > 0);
-                          return priced.length > 0
-                            ? (priced.reduce((a, b) => a + b.ratePerLitre, 0) / priced.length).toFixed(2)
-                            : '0.00';
-                        })()}
-                        /L
-                      </span>
-                    </div>
-                    <div className="space-y-1 max-h-28 overflow-y-auto">
-                      {stagedBills.map((sb, i) => (
-                        <div
-                          key={`summary-row-${sb.id}`}
-                          onClick={() => {
-                            setActiveTabIndex(i);
-                            setActivePageIndex(0);
-                            if (previewScrollRef.current) previewScrollRef.current.scrollTop = 0;
-                          }}
-                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between cursor-pointer transition-colors ${
-                            i === activeTabIndex
-                              ? 'bg-blue-50 border-blue-300 text-blue-950 font-semibold'
-                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 truncate">
-                            <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-slate-200 text-slate-800 font-bold">
-                              #{i + 1}
-                            </span>
-                            <span className="font-mono font-bold">{sb.date}</span>
-                            <span>•</span>
-                            <span>{sb.brand}</span>
-                            <span className="text-slate-400 font-mono truncate max-w-[140px]">
-                              ({sb.fileName})
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0 font-mono">
-                            <span className="text-slate-500">
-                              {sb.volumeLitres.toFixed(2)}L @ ₹{sb.ratePerLitre.toFixed(2)}
-                            </span>
-                            <span className="font-bold text-emerald-700">
-                              ₹{sb.amount.toFixed(2)}
-                            </span>
-                            {sb.isVerified ? (
-                              <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 font-sans font-semibold">
-                                ✓ Verified
-                              </span>
-                            ) : (
-                              <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-sans">
-                                Tally
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
                 </div>
               </div>
             </div>
           ) : (
             /* Single Manual Entry Form when no files are dropped yet */
-            <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
-              <span className="font-semibold text-slate-800 text-[11px] block">
-                Or Type a Bill Manually (Optional)
+            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+              <span className="font-semibold text-slate-800 text-xs block">
+                Or Enter a Bill Manually
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Brand</label>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Brand *</label>
                   <select
                     value={manualBrand}
                     onChange={(e) => setManualBrand(e.target.value as BrandType)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 font-medium"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-slate-900 font-medium"
                   >
                     <option value="IOCL">IOCL</option>
                     <option value="BPCL">BPCL</option>
@@ -1431,39 +1581,47 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Date</label>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Date (DD/MM/YYYY) *</label>
+                  <SmartDateInput
+                    value={manualDate}
+                    defaultMonth={defaultMonthStr}
+                    defaultYear={defaultYearStr}
+                    onChange={setManualDate}
+                    bgClassName="bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Invoice / Txn ID *</label>
                   <input
                     type="text"
-                    value={manualDate}
-                    onChange={(e) => setManualDate(e.target.value)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                    placeholder="e.g. 6112822106"
+                    value={manualInvoice}
+                    onChange={(e) => setManualInvoice(e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-slate-900"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Fuel Rate (₹/L)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={manualRate || ''}
-                    onChange={(e) => setManualRate(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Rate (₹/L)</label>
+                  <DecimalInput
+                    placeholder="102.17"
+                    value={manualRate}
+                    onChange={setManualRate}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-slate-900"
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">Volume (L)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={manualVol || ''}
-                    onChange={(e) => setManualVol(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Volume (L)</label>
+                  <DecimalInput
+                    autoDotAfter={2}
+                    placeholder="35.66"
+                    value={manualVol}
+                    onChange={setManualVol}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-slate-900"
                   />
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block font-medium text-slate-700">Amount (₹)</label>
+                    <label className="block text-[11px] font-medium text-slate-700">Amount (₹) *</label>
                     {manualRate > 0 && manualVol > 0 && (
                       <button
                         type="button"
@@ -1474,46 +1632,51 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                       </button>
                     )}
                   </div>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="0.00"
-                    value={manualAmount || ''}
-                    onChange={(e) => setManualAmount(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-emerald-700 font-bold"
+                  <DecimalInput
+                    placeholder="3643.38"
+                    value={manualAmount}
+                    onChange={setManualAmount}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 font-mono text-emerald-700 font-bold"
                   />
                 </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">Invoice / Txn Id</label>
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Station Name *</label>
                   <input
                     type="text"
-                    value={manualInvoice}
-                    onChange={(e) => setManualInvoice(e.target.value)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 font-mono text-slate-900"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-medium text-slate-700 mb-1">Station (as printed)</label>
-                  <input
-                    type="text"
+                    list="fuel-log-known-stations"
                     value={manualStation}
                     onChange={(e) => setManualStation(e.target.value)}
-                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900"
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-2 text-slate-900"
                   />
                 </div>
               </div>
             </div>
           )}
 
-          {/* Modal Actions */}
-          <div className="flex items-center justify-between pt-4 border-t border-slate-200">
-            <span className="text-[11px] text-slate-500">
-              {stagedBills.length > 0
-                ? `${stagedBills.length} bill(s) ready to lock as permanent anchors (${verifiedCount}/${stagedBills.length} verified)`
-                : 'Drop or select your PDF vouchers above to view tabbed PNG previews'}
-            </span>
+          <datalist id="fuel-log-known-stations">
+            {Array.from(
+              new Set([
+                ...(params.preferredPumps?.map((p) => p.name) || []),
+                ...existingFixedBills.map((b) => b.stationName).filter(Boolean),
+              ])
+            ).map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
 
-            <div className="flex items-center gap-3">
+          {/* Modal Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200">
+            <div className="text-[11px]">
+              {saveBlockedReason || saveError ? (
+                <span className="text-amber-700 font-medium">{saveBlockedReason || saveError}</span>
+              ) : (
+                <span className="text-emerald-700 font-medium">
+                  Ready to save{stagedBills.length > 0 ? ` • ₹${totalStagedAmount.toFixed(2)}` : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2.5 ml-auto">
               <button
                 type="button"
                 onClick={onClose}
@@ -1521,10 +1684,6 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
               >
                 Cancel
               </button>
-
-              {(saveBlockedReason || saveError) && (
-                <span className="text-[11px] text-red-700 max-w-md text-right">{saveBlockedReason || saveError}</span>
-              )}
               <button
                 type="submit"
                 disabled={Boolean(saveBlockedReason)}
@@ -1534,9 +1693,9 @@ export const ActualBillUploadModal: React.FC<ActualBillUploadModalProps> = ({
                 <Check className="w-4 h-4" />
                 <span>
                   {stagedBills.length > 1
-                    ? `Save ${stagedBills.length} Real Bills`
+                    ? `Save ${stagedBills.length} Bills`
                     : stagedBills.length === 1
-                    ? `Save Real Bill`
+                    ? `Save Bill`
                     : `Save Manual Bill`}
                 </span>
               </button>
